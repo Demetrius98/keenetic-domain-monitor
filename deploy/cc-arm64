@@ -1,0 +1,9 @@
+#!/bin/sh
+for opt do
+ shift
+ case "$opt" in
+   --target=aarch64-unknown-linux-musl) ;;
+   *) set -- "$@" "$opt" ;;
+ esac
+done
+exec zig cc -target aarch64-linux-musl "$@"

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>Domain Monitor · Keenetic</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/plot.css"><link rel="stylesheet" href="/app.css"><script defer src="/plot.js"></script><script defer src="/app.js"></script></head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><symbol id="pulse" viewBox="0 0 32 32"><path d="M2 17h7l4-11 6 20 4-12 2 3h5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></symbol></svg>
+<header><div class="wrap bar"><div class="brand"><span class="logo"><svg><use href="#pulse"/></svg></span>Domain Monitor</div>
+<nav id="tabs" hidden><button data-a="view" data-v="sites">Домены</button><button data-a="view" data-v="events">События</button><button data-a="view" data-v="metrics">Метрики</button><button data-a="view" data-v="options">Настройки</button></nav>
+<div class="actions"><button id="theme" data-a="theme" title="Сменить тему" aria-label="Сменить тему">☾</button><button id="exit" data-a="exit" hidden>Выйти</button></div></div></header>
+<section id="signin" hidden>
+<form id="login" class="card"><div class="eyebrow">KEENETIC · ENTWARE</div><svg class="wave" viewBox="0 0 400 100" role="img" aria-label="Сетевой сигнал"><defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="#17b599" stop-opacity=".33"/><stop offset="1" stop-color="#17b599" stop-opacity="0"/></linearGradient></defs>
+<path d="M0 70H55L76 54L92 67H131L154 33L168 56H190L206 5L229 89L251 46L266 61H306L323 37L342 55H400V100H0Z" fill="url(#fade)"/><path d="M0 70H55L76 54L92 67H131L154 33L168 56H190L206 5L229 89L251 46L266 61H306L323 37L342 55H400" stroke="#14aa93" stroke-width="2.5" stroke-linejoin="round" fill="none"/><circle cx="323" cy="37" r="5" fill="#14aa93"/></svg>
+<h1>Мониторинг доменов</h1><p>Введите логин и пароль монитора.</p>
+<label>Логин<input name="username" required maxlength="64" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Ваш логин"></label><label>Пароль<input name="password" type="password" required autocomplete="current-password" placeholder="Пароль монитора"></label><p id="loginError" role="alert"></p><button class="primary">Войти</button></form></section>
+<main class="wrap" hidden>
+<section id="sites">
+<div class="head"><div><div class="eyebrow" id="sync">KEENETIC · ENTWARE</div><h1>Мониторинг доменов</h1></div><div class="actions"><button class="secondary" data-a="all">↻ Проверить все</button><button class="primary" data-a="add">＋ Добавить домен</button></div></div>
+<div class="stats" id="stats"></div>
+<div class="vitals card" id="vitals"></div>
+<section class="card list"><div class="tools"><input id="search" type="search" placeholder="Найти домен…" aria-label="Поиск по домену"><select id="group" data-group-picker aria-label="Группа"><option value="">Все группы</option></select><select id="status" aria-label="Состояние"><option value="">Все состояния</option><option value="up">Доступны</option><option value="partial">Частично</option><option value="down">Недоступны</option><option value="paused">На паузе</option></select><button id="period" data-a="view" data-v="options"></button></div>
+<div class="scroll"><table><thead><tr><th>Домен</th><th>DNS</th><th>TCP</th><th>UDP / H3</th><th>HTTPS</th><th>TTFB</th><th>За 24 ч</th><th>Проверка</th><th></th></tr></thead><tbody id="rows"></tbody></table></div><div class="legend"><span><i class="dot up"></i>Успешно</span><span><i class="dot partial"></i>Частично</span><span><i class="dot down"></i>Ошибка</span><span><i class="dot unknown"></i>Нет ответа или данных</span><button type="button" id="mailStatus" data-a="open-mail"></button></div></section>
+</section>
+<section id="events" hidden><div class="head"><h1>События</h1></div><div class="card" id="eventList"></div></section>
+<section id="metrics" hidden>
+ <div class="head">
+  <div><div class="eyebrow" id="usageStamp">Domain Monitor</div><h1>Метрики приложения</h1></div>
+  <div class="prefs" id="usagePeriods" role="group" aria-label="Период графиков">
+   <button data-a="usage-period" data-v="3600">Час</button><button data-a="usage-period" data-v="86400">Сутки</button><button data-a="usage-period" data-v="604800">Неделя</button><button data-a="usage-period" data-v="2592000">Месяц</button><button data-a="usage-period" data-v="31536000">Год</button>
+  </div>
+ </div>
+ <article class="card usage-card net-card" aria-label="Доступность интернета">
+  <div class="usage-top">
+   <div class="net-current"><h2>Интернет</h2><strong id="netNow">Ожидание</strong><small id="netPoints"></small></div>
+   <div class="usage-stats"><div><small>Доступность</small><b id="netRate">—</b></div><div><small>Проверок</small><b id="netTotal">—</b></div></div>
+  </div>
+  <div id="netHistory"></div>
+  <div class="net-foot"><small>Доступность — доля проверок с ответом хотя бы одной из двух точек.</small><button data-a="net-details">Детали проверок ↗</button></div>
+ </article>
+ <div id="usageGrid"></div>
+ <p id="usageNote" role="status"></p>
+</section>
+<section id="options" hidden><div class="head"><h1>Настройки</h1></div><div class="prefs" id="preferences"><button data-a="pref" data-v="general">Общие</button><button data-a="pref" data-v="mail">Почта</button><button data-a="pref" data-v="account">Логин и пароль</button></div><div id="config"></div></section>
+<footer><span>Domain Monitor · 0.3.1</span><span id="foot"></span></footer></main>
+<dialog id="sheet"><div id="panel"></div></dialog><dialog id="groupDialog" aria-labelledby="groupTitle">
+ <form id="groupForm">
+  <div class="spread"><h2 id="groupTitle">Новая группа</h2><button type="button" data-a="cancel-group" aria-label="Закрыть">✕</button></div>
+  <label>Название группы<input name="groupName" required maxlength="48" autocomplete="off" placeholder="Например, Рабочие сайты" autofocus></label>
+  <div class="msg" role="alert" id="groupError"></div>
+  <div class="buttons"><button type="button" class="secondary" data-a="cancel-group">Отмена</button><button class="primary">Создать</button></div>
+ </form>
+</dialog>
+<div role="status" id="toast" hidden></div></body></html>

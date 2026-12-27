@@ -1,0 +1,43 @@
+#!/opt/bin/sh
+PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+app=/opt/bin/domain-monitor
+pid=/opt/var/run/domain-monitor.pid
+log=/opt/var/log/domain-monitor.log
+export DM_DATA=/opt/var/lib/domain-monitor
+export DM_LAN=192.168.1.1
+export DM_PORT=8787
+# Optional. Enable only in your local copy of the service script.
+# export DM_KEENDNS_HOST=monitor.example.org
+export DM_KEENDNS_PORT=8788
+running() {
+    [ -s "$pid" ] || return 1
+    read -r n < "$pid"
+    case "$n" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$(cat /proc/$n/comm 2>/dev/null)" = domain-monitor ] && kill -0 "$n" 2>/dev/null
+}
+start() {
+    running && return 0
+    [ -f "$DM_DATA/login.hash" ] || { echo 'Domain Monitor: run init first'; return 1; }
+    if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 524288 ]; then mv -f "$log" "$log.1"; fi
+    start-stop-daemon -S -b -m -p "$pid" -O "$log" -x "$app" -- serve || return 1
+    sleep 1
+    running || { echo 'Domain Monitor failed to start'; return 1; }
+}
+stop() {
+    if running; then
+        kill -TERM "$n" || return 1
+        for i in 1 2 3 4 5; do running || break; sleep 1; done
+        if running; then echo 'Process still active'; return 1; fi
+    fi
+    rm -f "$pid"
+}
+case "$1" in
+    start) start ;;
+    stop|kill) stop ;;
+    restart) stop && start ;;
+    check|status) if running; then echo "Domain Monitor running, PID $n"; else echo 'Domain Monitor stopped'; exit 1; fi ;;
+    reconfigure) : ;;
+    *) echo 'Use start, stop, restart or status'; exit 1 ;;
+esac
