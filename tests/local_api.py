@@ -66,12 +66,32 @@ with tempfile.TemporaryDirectory() as d:
                     headers["Cookie"] = r.getheader("Set-Cookie").split(";")[0]
                 return json.loads(data)
         request("status", 401)
+        for op in ("upgrade_config","upgrade_check","upgrade_install","upgrade_rollback"):
+            request(op,401)
         request("metrics",401)
         request("availability",401)
         request("charts",401,name="legacy.example.org")
         request("create_group",401,name="Ignored")
         request("login", 401, password=password)
         request("login", username="monitor", password=password)
+        initial = request("status")["upgrades"]
+        policy = initial["policy"]
+        assert policy == dict(mode="confirm",hours=6,start=180,end=300,email=True,channel="stable")
+        assert not initial["installer"] and not initial["available"]
+        for bad in (dict(mode="random"), dict(channel="rc"), dict(start=1440), dict(end=-1), dict(hours=7), dict(command="bad")):
+            request("upgrade_config",400,policy=dict(policy,**bad))
+        request("upgrade_check",400)
+        request("upgrade_install",400,version="9.0.0")
+        request("upgrade_rollback",400,version="0.3.1")
+        request("upgrade_config",policy=dict(policy,mode="off"))
+        assert request("status")["upgrades"]["next"] is None
+        custom=dict(mode="auto",hours=12,start=1380,end=90,email=False,channel="beta")
+        request("upgrade_config",policy=custom)
+        assert request("status")["upgrades"]["policy"]==custom
+        h = http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+        h.request("GET","/health")
+        assert h.getresponse().read().decode()==initial["current"]
+        h.close()
         assert request("status")["settings"]["days"] == 365
         assert request("status")["groups"]==["Перенос"]
         chart=request("charts",name="legacy.example.org",period=3600)
@@ -97,6 +117,7 @@ with tempfile.TemporaryDirectory() as d:
             return r
         assert proxy("/",200).getheader("Strict-Transport-Security")
         proxy("/",200,host=f"127.0.0.1:{proxy_port}")
+        proxy("/health",404)
         proxy("/",403,host="another.example.org")
         proxy("/updates",401)
         proxy("/api",401,cookie=headers["Cookie"].replace("dm_session=", "__Host-kdm="), fields={"action":"status"})
@@ -210,6 +231,9 @@ with tempfile.TemporaryDirectory() as d:
             except OSError: time.sleep(0.02)
         request("login",username="test.name",password=password)
         assert request("status")["username"]=="test.name"
+        assert request("status")["upgrades"]["policy"]==custom
+        assert len(request("status")["upgrades"]["history"])==2
+        print("Update modes, access control, schedule, validation, restart and health OK")
         assert set(request("status")["groups"])=={"Перенос","test","First group","Тестовая группа"}
         print("Legacy database migration, saved groups, HTTPS, TTFB, metrics, chart permissions and restart OK")
         assert not request("status")["sites"][0]["notify_down"]

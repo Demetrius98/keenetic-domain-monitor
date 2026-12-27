@@ -206,3 +206,19 @@ select[data-group-picker] option:last-child{color:var(--accent);font-weight:bold
  .list td button.chart-trigger{font-size:12px}
 }
 @media(max-width:355px){.brand{font-size:15px}.logo{width:29px;height:29px}.bar .actions{gap:2px}.bar .actions button{padding:6px}nav button{padding:7px 2px;font-size:11.5px}#usagePeriods button{font-size:12px}}
+
+/* Signed release settings */
+.version-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:18px 0}
+.version-grid strong{display:block;font-size:17px;overflow-wrap:anywhere;margin-top:3px}
+#pref-updates .tag{white-space:normal}
+#pref-updates summary{font-weight:600;color:var(--accent);cursor:pointer}
+.releaseNotes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:210px;overflow:auto}
+.updaterActions{margin-top:16px;flex-wrap:wrap}
+.notice-mail{border-top:1px solid var(--line);padding-top:17px;margin:17px 0 4px}
+.updateRecord{padding:10px 0;display:flex;gap:18px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.updateRecord small{flex:none}
+#updateHistory{max-height:300px;overflow:auto}
+#updateDirty{margin-right:auto}
+#pref-updates button{white-space:normal}
+@media(max-width:850px){.version-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.version-grid strong{font-size:15px}}
+@media(max-width:560px){#preferences{display:grid;grid-template-columns:1fr 1fr}.updateRecord{display:grid;gap:2px}.updaterActions button{width:100%}#pref-updates .spread{align-items:flex-start;flex-wrap:wrap}#updateDirty:empty{display:none}}

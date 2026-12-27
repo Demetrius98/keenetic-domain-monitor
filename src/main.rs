@@ -3,6 +3,8 @@ mod dns;
 mod engine;
 mod model;
 mod probe;
+mod release;
+mod upgrade;
 mod web;
 use anyhow::{Context, Result, ensure};
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
@@ -213,6 +215,7 @@ async fn start() -> Result<()> {
         sessions: Default::default(),
         failed: Default::default(),
         login_gate: Semaphore::new(1),
+        upgrades: upgrade::Manager::open(&dir)?,
         testing: Semaphore::new(1),
         changes: tokio::sync::broadcast::channel(16).0,
         email,
@@ -264,6 +267,7 @@ async fn start() -> Result<()> {
     }
     tokio::spawn(engine::metrics(a.clone()));
     if !preview {
+        tokio::spawn(upgrade::worker(a.clone()));
         tokio::spawn(engine::mailer(a.clone(), rx));
         tokio::spawn(engine::internet(a.clone()));
         tokio::spawn(engine::scheduler(a.clone()));

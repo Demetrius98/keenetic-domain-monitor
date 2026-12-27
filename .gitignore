@@ -24,5 +24,10 @@ login.hash
 *.db
 *.db-*
 *.sqlite*
+upgrades.json
+dm-request
+domain-monitor-aarch64
+domain-monitor.sig
+*.pub
 *.bak
 __pycache__/

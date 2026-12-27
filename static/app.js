@@ -32,6 +32,7 @@ async function refresh(){
  if(updating)return;updating=true;
  try{data=await call('status');auth(true);if(!stream){
  if(location.hash==='#metrics')view='metrics';
+ if(location.hash==='#updates'){view='options';pref='updates'}
  stream=new EventSource('/updates');stream.onmessage=()=>{clearTimeout(refreshTimer);refreshTimer=setTimeout(refresh,350)};
  pulse=setInterval(()=>{if(!document.hidden)refresh()},15000)}
  render();if(active&&$('sheet').open&&current(active)&&$('historyChart')&&$('historyChart').dataset.ts!==String(current(active).last?.ts))await showDetails(active);
@@ -53,7 +54,7 @@ function render(){
  const {internet:net,resources:m,sites,ts,settings:c}=data;
  $('foot').textContent=`Хранение до ${c.days} дн. · Время работы ${duration(m.uptime||0)}`;
  if(view==='metrics'){showUsage();return}
- if(view==='options'){if(!editing){settings();editing=true}return}
+ if(view==='options'){if(!editing){settings();editing=true}else if(pref==='updates')showUpdates();return}
  if(view==='events'){showEvents();return}
  $('sync').textContent=`${data.preview?'Локальная проверка':'Keenetic · Entware'}   /   ${clock(ts)}`;
  $('period').textContent='Интервал · '+duration(c.interval);
@@ -464,8 +465,81 @@ function edit(n){
 let pref='general', mailDirty=false, eventPage=null, eventBack=[];
 function selectPref(key){
  pref=key;
+ if(view==='options'&&(key==='updates'||location.hash==='#updates'||location.hash==='#metrics'))history.replaceState(null,'',location.pathname+location.search+(key==='updates'?'#updates':''));
+ if(key==='updates')showUpdates();
  $$('#preferences button').forEach(b=>{b.classList.toggle('selected',b.dataset.v===key);b.setAttribute('aria-pressed',String(b.dataset.v===key))});
- for(const v of ['general','mail','account'])$('pref-'+v).hidden=v!==key;
+ for(const v of ['general','mail','account','updates'])$('pref-'+v).hidden=v!==key;
+}
+function updateForm(){
+ const p=data.upgrades.policy,utc=data.settings.utc;
+ const select=(key,label,choices)=>`<label>${label}<select name="${key}">${choices.map(([k,l])=>`<option value="${k}" ${p[key]===k?'selected':''}>${l}</option>`).join('')}</select></label>`;
+ return `<form id="pref-updates" hidden>
+ <div id="updateStatus" class="card box" aria-live="polite"></div>
+ <div class="card box">
+ <h2>Порядок обновления</h2>
+ <div class="grid three">
+ ${select('mode','Режим',[['confirm','С подтверждением'],['auto','Автоматически'],['off','Отключено']])}
+ ${select('hours','Проверять GitHub',[[1,'Каждый час'],[6,'Раз в 6 часов'],[12,'Раз в 12 часов'],[24,'Раз в сутки']])}
+ ${select('channel','Канал',[['stable','Stable · стабильные'],['beta','Beta · включая тестовые']])}
+ </div>
+ <p id="modeHint"></p>
+ <div id="updateWindow">
+ <div class="grid">
+ ${field('start','Устанавливать с',timefield(p.start),'time','required')}
+ ${field('end','Устанавливать до',timefield(p.end),'time','required')}
+ </div>
+ <small>Время расписания UTC${utc>=0?'+':''}${utc}. Можно выбрать период через полночь. Одинаковое время разрешает установку в любой час.</small>
+ </div>
+ <div class="notice-mail">${toggle('email','Сообщать о новых версиях, установке и ошибках по email',p.email)}</div>
+ <small>${data.settings.mail.enabled?'Адрес получателя задан в разделе «Почта».':'Отправка писем выключена. Настройте её в разделе «Почта».'}</small>
+ </div>
+ <div class="card box"><h2>Защита при установке</h2>
+ <p>Проверка подписи, резервная копия и автоматический откат включены всегда. Монитор ненадолго перезапустится. После установки потребуется повторный вход.</p>
+ <div id="updatePrevious"></div></div>
+ <div class="card box"><h2>История обновлений</h2><div id="updateHistory"></div></div>
+ <div class="buttons"><small id="updateDirty"></small><button class="primary">Сохранить настройки обновлений</button></div>
+ </form>`
+}
+function modeHint(){
+ const f=$('pref-updates'),mode=f.elements.mode.value;
+ f.elements.hours.disabled=mode==='off';
+ $('updateWindow').hidden=mode!=='auto';
+ $('modeHint').textContent=({auto:'Новая версия установится без подтверждения в выбранное время.',confirm:'Монитор проверит релизы по расписанию. Для установки нажмите «Обновить сейчас».',off:'Проверять и устанавливать обновления можно вручную.'})[mode]
+}
+function showUpdates(){
+ const f=$('pref-updates');if(!f||!data)return;
+ const u=data.upgrades,c=u.latest,can=u.installer&&!data.preview;
+ const busy=u.busy||f.dataset.task;
+ const signature=JSON.stringify([u,busy,data.preview,!!u.next&&u.next<=data.ts]);
+ if(f.dataset.rendered===signature)return;
+ f.dataset.rendered=signature;
+ const value=(name,val)=>`<div><small>${name}</small><strong>${e(val)}</strong></div>`;
+ const status=busy?'Обновление выполняется…':u.error?'Проверка требует внимания':u.available?'Доступна версия '+c.version:!u.checked?'Проверок ещё не было':!c?'Пока нет готовых релизов':'Установлена актуальная версия';
+ $('updateStatus').innerHTML=`<div class="spread"><h2>Domain Monitor</h2><span class="tag ${u.error?'partial':u.available?'up':'waiting'}">${e(status)}</span></div>
+ <div class="version-grid">${value('Установлено','v'+u.current)}${value('Последний релиз',c?'v'+c.version:'—')}
+ ${value('Последняя проверка',dt(u.checked))}${value('Следующая проверка',u.next?(u.next<=data.ts?'В ближайшее время':dt(u.next)):'Вручную')}</div>
+ ${u.error?`<p class="warnbox">${e(u.error)}</p>`:''}
+ ${c?`<details><summary>Что нового в версии ${e(c.version)} · ${size(c.size)}</summary><p class="releaseNotes">${e(c.notes||'Автор не добавил описание.')}</p></details>`:''}
+ ${u.available&&u.blocked===c.version?'<p class="warnbox">После отката эта версия доступна только для ручной установки.</p>':''}
+ ${!can?`<small>${data.preview?'Предпросмотр. Доступно сохранение настроек без обращения к GitHub.':'Служба установки недоступна. Можно проверить новые версии.'}</small>`:''}
+ <div class="row updaterActions">${btn('upgrade_check','Проверить обновления') }${u.available&&can?btn('upgrade_install','Обновить сейчас',c.version,'primary'):''}</div>`;
+ $('updatePrevious').innerHTML=u.previous&&can?btn('upgrade_rollback','Вернуть версию '+e(u.previous),u.previous):'<small>После первой успешной установки здесь появится предыдущая версия.</small>';
+ $('updateHistory').innerHTML=u.history.slice(0,40).map(([ts,txt])=>`<div class="updateRecord"><small>${dt(ts)}</small><span>${e(txt)}</span></div>`).join('')||'<small>История пока пуста.</small>';
+ f.querySelectorAll('button').forEach(b=>b.disabled=!!busy||(data.preview&&b.type==='button'))
+}
+function watchUpdates(){
+ const f=$('pref-updates');modeHint();showUpdates();
+ f.oninput=()=>{modeHint();f.dataset.dirty='1';$('updateDirty').textContent='Есть несохранённые изменения'}
+}
+async function upgradeTask(action,version){
+ const f=$('pref-updates');
+ if(f.dataset.dirty)throw Error('Сначала сохраните параметры обновлений');
+ if(action!=='upgrade_check'&&!confirm((action==='upgrade_rollback'?'Вернуть версию ':'Установить версию ')+version+'? Монитор перезапустится, потребуется снова войти.'))return;
+ f.dataset.task='1';showUpdates();
+ try{
+  await call(action,{version});
+  message(action==='upgrade_check'?'Проверка GitHub завершена':'Задание принято. Дождитесь перезапуска монитора.');
+ }finally{delete f.dataset.task;await refresh();showUpdates()}
 }
 function settings(){
  const c=data.settings,m=c.mail;
@@ -507,7 +581,8 @@ function settings(){
  ${field('confirm','Повторите новый пароль','','password','minlength="16" autocomplete="new-password"')}</div>
  <small>Чтобы сохранить прежний пароль, оставьте оба поля нового пароля пустыми.</small>
  <div class="warnbox accountnote">После сохранения все сеансы завершатся. Для повторного входа используйте новые данные.</div>
- <div class="buttons"><button class="primary">Сохранить и выйти</button></div></div></form>`;
+ <div class="buttons"><button class="primary">Сохранить и выйти</button></div></div></form>${updateForm()}`;
+ watchUpdates();
  $('pref-mail').oninput=()=>{mailDirty=true};
  selectPref(pref);
 }
@@ -581,7 +656,13 @@ document.addEventListener('submit',async ev=>{
  const f=ev.target;if(f.id==='login')return;
  ev.preventDefault();const p=new FormData(f),b=ev.submitter;if(b)b.disabled=true;
  try{
- if(f.id==='pref-account'){
+ if(f.id==='pref-updates'){
+ const el=f.elements;
+ const policy={mode:el.mode.value,channel:el.channel.value,hours:+el.hours.value,start:minutes(el.start.value),end:minutes(el.end.value),email:el.email.checked};
+ if(policy.mode==='auto'&&data.upgrades.policy.mode!=='auto'&&!confirm('Разрешить установку подписанных версий без подтверждения в выбранное время?'))return;
+ await call('upgrade_config',{policy});data.upgrades.policy=policy;
+ delete f.dataset.dirty;$('updateDirty').textContent='';
+ }else if(f.id==='pref-account'){
  const args=Object.fromEntries(p);
  args.username=args.username.trim();
  if(args.new_password!==args.confirm)throw Error('Новые пароли не совпадают');
@@ -628,10 +709,11 @@ document.addEventListener('click',async ev=>{
  case 'close-web':{const p=chartRows.get(v);if(p)removePlots(p);chartRows.delete(v);table();break}
  case 'exit':await call('logout');auth(false);break;
  case 'view':if(v!==view){
-  if(v==='metrics'||location.hash==='#metrics')history.replaceState(null,'',location.pathname+location.search+(v==='metrics'?'#metrics':''));
+  if(v==='metrics'||location.hash==='#metrics'||location.hash==='#updates')history.replaceState(null,'',location.pathname+location.search+(v==='metrics'?'#metrics':''));
   clearPlots();if(view==='options')$('config').replaceChildren();eventPage=null;eventBack=[];view=v;editing=false;render()}break;
  case 'open-mail':clearPlots();view='options';pref='mail';editing=false;render();window.scrollTo(0,0);break;
  case 'pref':selectPref(v);break;
+ case 'upgrade_check':case 'upgrade_install':case 'upgrade_rollback':await upgradeTask(a,v);break;
  case 'older':{const next=await call('events',{before:+v});if(!next.length){message('Это самые ранние события');break}eventBack.push(eventPage);eventPage=next;showEvents();window.scrollTo(0,0);break}
  case 'newer':eventPage=eventBack.pop()||null;showEvents();window.scrollTo(0,0);break;
  case 'all':case 'check':await call('check',{name:v||''});if($('sheet').open)$('error').textContent='Проверка запущена';else message('Проверка запущена');await refresh();break;
@@ -649,6 +731,7 @@ document.addEventListener('click',async ev=>{
  }}catch(err){message(err.message)}finally{b.disabled=false}
 });
 window.addEventListener('hashchange',()=>{
+ if(data&&location.hash==='#updates'&&!$('sheet').open&&!$('groupDialog').open){if(view!=='options'){clearPlots();view='options';editing=false;pref='updates';render()}else selectPref('updates')}
  if(data&&view==='sites'&&location.hash==='#metrics'&&!$('sheet').open&&!$('groupDialog').open)document.querySelector('#tabs [data-v="metrics"]').click()
 });
 window.onresize=()=>{if(chart&&$('historyChart'))chart.setSize({width:$('historyChart').clientWidth,height:220})};

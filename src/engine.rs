@@ -47,6 +47,7 @@ pub struct App {
     pub tls_port: u16,
     pub lan: IpAddr,
     pub test_mode: bool,
+    pub upgrades: crate::upgrade::Manager,
     pub testing: tokio::sync::Semaphore,
 }
 pub type State = Arc<App>;
@@ -60,7 +61,7 @@ impl App {
     pub fn down(&self) -> bool {
         self.net.lock().unwrap()["status"] == "down"
     }
-    fn alert(&self, body: impl Into<Notice>) {
+    pub fn alert(&self, body: impl Into<Notice>) {
         if self.cfg.lock().unwrap().mail.enabled && self.email.try_send(body.into()).is_err() {
             let _ = self
                 .db

@@ -60,6 +60,26 @@ pub fn routes(a: State) -> Router {
                 )
             }),
         )
+        .route(
+            "/health",
+            get(
+                |Shared(a): Shared<State>, Extension(peer): Extension<Peer>| async move {
+                    if peer.via_proxy || !peer.ip.is_loopback() {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    if a.db
+                        .lock()
+                        .unwrap()
+                        .0
+                        .query_row("SELECT count(*) FROM sites", [], |r| r.get::<_, i64>(0))
+                        .is_err()
+                    {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    env!("CARGO_PKG_VERSION").into_response()
+                },
+            ),
+        )
         .route("/login", post(login))
         .route("/api", post(api))
         .route("/updates", get(sse))
@@ -364,7 +384,7 @@ fn snapshot(a: &State) -> Result<Value> {
     };
     let q = a.queue.lock().unwrap();
     Ok(
-        json!({"ts":now(),"username":username,"settings":cfg,"has_password":has,"internet":a.net.lock().unwrap().clone(),"resources":a.resources.lock().unwrap().clone(),"sites":sites,"groups":groups,"running":q.running,"queued":q.requested,"due":q.due,"events":events,"defaults":Target::default(),"preview":a.test_mode}),
+        json!({"ts":now(),"username":username,"settings":cfg,"has_password":has,"internet":a.net.lock().unwrap().clone(),"resources":a.resources.lock().unwrap().clone(),"sites":sites,"groups":groups,"running":q.running,"queued":q.requested,"due":q.due,"events":events,"defaults":Target::default(),"preview":a.test_mode,"upgrades":a.upgrades.view(&a)}),
     )
 }
 async fn call(a: State, v: Value) -> Result<Value> {
@@ -372,6 +392,9 @@ async fn call(a: State, v: Value) -> Result<Value> {
     let name = v["name"].as_str().unwrap_or("");
     match action {
         "status" => return snapshot(&a),
+        "upgrade_config" | "upgrade_check" | "upgrade_install" | "upgrade_rollback" => {
+            return crate::upgrade::handle(&a, &v).await;
+        }
         "events" => {
             return Ok(json!(
                 a.db.lock()
