@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, sync::Mutex, time::Duration};
 use tokio::sync::Semaphore;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const REPO: &str = "Demetrius98/keenetic-domain-monitor";
+use crate::github::{check_digest, enrollment, github, verify_bytes};
+fn enrolled() -> bool {
+    enrollment(Path::new(CONTROL), Path::new(KEY))
+}
 const SETTINGS: &str = "upgrades.json";
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
@@ -59,6 +62,8 @@ struct Candidate {
     notes: String,
     bin: u64,
     sig: u64,
+    #[serde(default)]
+    sha256: String,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -92,12 +97,17 @@ impl Store {
             .filter(|x| version(&x.version) > version(VERSION))
     }
 }
+pub fn new_install(dir: &Path) -> Result<()> {
+    let mut s = Store::default();
+    s.policy.mode = "auto".into();
+    s.save(dir)
+}
 pub struct Manager {
     store: Mutex<Store>,
     gate: Semaphore,
 }
 fn installer(a: &State) -> Option<Report> {
-    if a.test_mode || a.dir != Path::new(DATA) || !Path::new(KEY).is_file() {
+    if a.test_mode || a.dir != Path::new(DATA) || !(enrolled() || Path::new(KEY).is_file()) {
         return None;
     }
     // A stale status file must never be mistaken for a running installer.
@@ -142,7 +152,7 @@ impl Manager {
         };
         json!({"current":VERSION,"policy":s.policy,"checked":s.checked,"next":next,
  "error":s.error,"latest":s.latest,"available":s.newer().is_some(),"history":s.history,"busy":busy,
- "installer":r.is_some(),"previous":r.as_ref().map(|r|&r.previous),"blocked":r.as_ref().map(|r|&r.blocked)})
+ "github":enrolled(),"installer":r.is_some(),"previous":r.as_ref().map(|r|&r.previous),"blocked":r.as_ref().map(|r|&r.blocked)})
     }
 }
 fn publish(a: &State, text: &str, email: bool) {
@@ -161,7 +171,7 @@ fn asset(row: &Value, name: &str, limit: usize) -> Option<(u64, u64)> {
     let size = item["size"].as_u64()?;
     (size > 0 && size <= limit as u64).then_some((item["id"].as_u64()?, size))
 }
-fn choose(releases: &[Value], channel: &str) -> Option<Candidate> {
+fn choose(releases: &[Value], channel: &str, public: bool) -> Option<Candidate> {
     releases
         .iter()
         .filter_map(|row| {
@@ -175,14 +185,24 @@ fn choose(releases: &[Value], channel: &str) -> Option<Candidate> {
                 return None;
             }
             let (bin, size) = asset(row, BINARY, LIMIT)?;
-            let (sig, 64) = asset(row, SIG, 64)? else {
-                return None;
+            let (sig, sha256) = if public {
+                let item = row["assets"]
+                    .as_array()?
+                    .iter()
+                    .find(|x| x["id"] == bin && x["name"] == BINARY)?;
+                (0, check_digest(item)?.to_owned())
+            } else {
+                let (sig, 64) = asset(row, SIG, 64)? else {
+                    return None;
+                };
+                (sig, String::new())
             };
             Some(Candidate {
                 version: ver.into(),
                 size,
                 bin,
                 sig,
+                sha256,
                 notes: row["body"]
                     .as_str()
                     .unwrap_or_default()
@@ -194,79 +214,11 @@ fn choose(releases: &[Value], channel: &str) -> Option<Candidate> {
         .max_by_key(|x| version(&x.version))
 }
 
-// Only follow redirects to GitHub release asset hosts.
-async fn github(path: &str, limit: usize) -> Result<Vec<u8>> {
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(90))
-        .connect_timeout(Duration::from_secs(10))
-        .user_agent("Keenetic-Domain-Monitor")
-        .build()?;
-    let network = || anyhow::anyhow!("Нет связи с GitHub. Проверьте интернет и время на роутере");
-    let asset = path.starts_with("assets/");
-    let mut r = client
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases{sep}{path}",
-            sep = if asset { "/" } else { "" }
-        ))
-        .header(
-            "Accept",
-            if asset {
-                "application/octet-stream"
-            } else {
-                "application/vnd.github+json"
-            },
-        )
-        .send()
-        .await
-        .map_err(|_| network())?;
-    if asset && r.status().is_redirection() {
-        let u = r
-            .headers()
-            .get("location")
-            .and_then(|s| s.to_str().ok())
-            .and_then(|v| url::Url::parse(v).ok())
-            .context("Не получена ссылка на сборку")?;
-        ensure!(
-            u.scheme() == "https"
-                && u.port().is_none()
-                && u.username().is_empty()
-                && u.password().is_none()
-                && matches!(
-                    u.host_str(),
-                    Some(
-                        "release-assets.githubusercontent.com"
-                            | "objects.githubusercontent.com"
-                            | "github-releases.githubusercontent.com"
-                    )
-                ),
-            "Неизвестный адрес загрузки GitHub"
-        );
-        r = client.get(u).send().await.map_err(|_| network())?
-    }
-    match r.status().as_u16() {
-        200 => (),
-        401 | 403 | 404 => {
-            bail!("GitHub не дал доступ. Проверьте доступность релиза и лимит запросов")
-        }
-        code => bail!("GitHub вернул HTTP {code}"),
-    }
-    let mut body = Vec::new();
-    while let Some(b) = r.chunk().await.map_err(|_| network())? {
-        ensure!(
-            body.len() + b.len() <= limit,
-            "Слишком большой ответ GitHub"
-        );
-        body.extend_from_slice(&b)
-    }
-    Ok(body)
-}
-async fn fetch(s: &Store) -> Result<Option<Candidate>> {
+async fn fetch(s: &Store, public: bool) -> Result<Option<Candidate>> {
     let body = github("?per_page=50", 2 * 1024 * 1024).await?;
     let rows: Vec<Value> =
         serde_json::from_slice(&body).context("Ошибка формата релизов GitHub")?;
-    Ok(choose(&rows, &s.policy.channel))
+    Ok(choose(&rows, &s.policy.channel, public))
 }
 fn commit(a: &State, s: Store) -> Result<()> {
     s.save(&a.dir)?;
@@ -291,13 +243,18 @@ fn submit(a: &State, to: &str, rollback: bool) -> Result<()> {
 }
 async fn install(a: &State, c: &Candidate) -> Result<()> {
     ensure!(installer(a).is_some(), "Служба установки недоступна");
-    let sig = github(&format!("assets/{}", c.sig), 64).await?;
+
     let bytes = github(&format!("assets/{}", c.bin), LIMIT).await?;
     ensure!(bytes.len() as u64 == c.size, "Неверный размер загрузки");
-    verify(&fs::read(KEY)?, &c.version, &bytes, &sig)?;
+    if enrolled() {
+        verify_bytes(&bytes, &c.sha256)?;
+    } else {
+        let sig = github(&format!("assets/{}", c.sig), 64).await?;
+        verify(&fs::read(KEY)?, &c.version, &bytes, &sig)?;
+        save_private(&a.dir.join(SIG), &sig)?;
+    }
     ensure!(installer(a).is_some(), "Служба установки недоступна");
     save_private(&a.dir.join(BINARY), &bytes)?;
-    save_private(&a.dir.join(SIG), &sig)?;
     submit(a, &c.version, false)
 }
 fn idle(a: &State) -> bool {
@@ -386,7 +343,7 @@ async fn run(a: &State, action: &str, v: &Value) -> Result<()> {
                 "Повторная проверка возможна через 30 секунд"
             )
         }
-        let fresh = fetch(&s).await;
+        let fresh = fetch(&s, enrolled()).await;
         s.checked = now();
         match fresh {
             Err(e) => {
@@ -465,12 +422,33 @@ mod tests {
     #[tokio::test]
     #[ignore = "Reads the public GitHub release list"]
     async fn public_release_list() -> Result<()> {
-        let release = fetch(&Store::default()).await?;
+        let release = fetch(&Store::default(), true).await?;
+        let c = release.context("Не найден полный публичный релиз")?;
+        let b = github(&format!("assets/{}", c.bin), LIMIT).await?;
+        ensure!(b.len() as u64 == c.size, "Размер загрузки");
+        verify_bytes(&b, &c.sha256)?;
+        crate::github::verify_release(&c.version, &b).await?;
         println!(
-            "GitHub Releases OK. Latest stable: {:?}",
-            release.map(|r| r.version)
+            "Public release {} verified without credentials ({} bytes)",
+            c.version, c.size
         );
         Ok(())
+    }
+    #[test]
+    fn public_and_publisher_channels_are_independent() {
+        let public = json!({"tag_name":"v0.5.0","prerelease":false,"draft":false,"assets":[{"id":11,"name":BINARY,"state":"uploaded","size":4096,"digest":format!("sha256:{}","a".repeat(64))}]});
+        assert!(choose(std::slice::from_ref(&public), "stable", false).is_none());
+        assert_eq!(
+            choose(std::slice::from_ref(&public), "stable", true)
+                .unwrap()
+                .version,
+            "0.5.0"
+        );
+        for bad in [Value::Null, json!("sha256:none"), json!("md5:aaa")] {
+            let mut row = public.clone();
+            row["assets"][0]["digest"] = bad;
+            assert!(choose(&[row], "stable", true).is_none());
+        }
     }
     #[test]
     fn window_and_modes() {
@@ -506,7 +484,10 @@ mod tests {
             make("v3.0.0", true, false),
         ];
         rows[3]["assets"][1]["size"] = json!(32);
-        assert_eq!(choose(&rows, "stable").unwrap().version, "1.0.1");
-        assert_eq!(choose(&rows, "beta").unwrap().version, "1.4.0-beta.2");
+        assert_eq!(choose(&rows, "stable", false).unwrap().version, "1.0.1");
+        assert_eq!(
+            choose(&rows, "beta", false).unwrap().version,
+            "1.4.0-beta.2"
+        );
     }
 }

@@ -1,4 +1,6 @@
 //! Offline installer. The network-facing web service cannot specify paths or commands.
+#[path = "../github.rs"]
+mod github;
 #[path = "../release.rs"]
 mod release;
 use anyhow::{Context, Result, bail, ensure};
@@ -152,8 +154,12 @@ impl Installer {
                 "Установка более ранней версии запрещена"
             );
             let bytes = small(&self.data.join(BINARY), self.uid, LIMIT)?;
-            let sig = small(&self.data.join(SIG), self.uid, 64)?;
-            verify(&fs::read(&self.public)?, &j.to, &bytes, &sig)?;
+            if github::enrollment(&self.root, &self.public) {
+                check_github(&j.to, &bytes)?;
+            } else {
+                let sig = small(&self.data.join(SIG), self.uid, 64)?;
+                verify(&fs::read(&self.public)?, &j.to, &bytes, &sig)?;
+            }
             durable(&tmp, &bytes, 0o755)?;
         }
         // Leave space for the backup and a full recovery even if the new DB grows.
@@ -345,7 +351,21 @@ impl Installer {
         Ok(())
     }
 }
+fn check_github(ver: &str, bytes: &[u8]) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(github::verify_release(ver, bytes))
+}
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--check-github") {
+        let args: Vec<_> = std::env::args().skip(2).collect();
+        ensure!(args.len() == 2, "--check-github VERSION FILE");
+        check_github(&args[0], &fs::read(&args[1])?)?;
+        println!("GitHub, версия, архитектура и SHA-256 подтверждены");
+        return Ok(());
+    }
+
     if std::env::args().nth(1).as_deref() == Some("--verify") {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
         ensure!(

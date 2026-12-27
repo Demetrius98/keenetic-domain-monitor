@@ -13,7 +13,7 @@ running() {
 }
 start() {
     running && return 0
-    [ -s /opt/etc/domain-monitor.pub ] || { echo "Missing public verification key"; return 1; }
+    [ -s /opt/etc/domain-monitor.pub ] || [ -s /opt/var/lib/dm-updater/github-v1 ] || { echo "Update source is not configured"; return 1; }
     if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 524288 ]; then mv -f "$log" "$log.1"; fi
     start-stop-daemon -S -b -m -p "$pid" -O "$log" -x "$app" -- serve || return 1
     sleep 1

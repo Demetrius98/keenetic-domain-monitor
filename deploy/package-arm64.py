@@ -47,9 +47,9 @@ for name in ("domain-monitor", "dm-updater"):
 
 for name in ("README.md", "deploy/S95domain-monitor", "deploy/S96dm-updater", "static/uplot-license.txt"):
     # Local installation scripts are deliberately excluded.
-    entries[name] = subprocess.check_output(["git", "show", "HEAD:" + name])
+    entries[name] = subprocess.check_output(["git", "show", ":" + name])
     if entries[name] != read(root / name):
-        sys.exit(f"Commit the reviewed {name} before packaging")
+        sys.exit(f"Stage the reviewed {name} before packaging")
 entries["SHA256SUMS"] = "".join(f"{digest(v)}  {k}\n" for k,v in sorted(entries.items())).encode()
 archive = io.BytesIO()
 with gzip.GzipFile(fileobj=archive, mode="wb", mtime=0) as gz:
@@ -60,9 +60,16 @@ with gzip.GzipFile(fileobj=archive, mode="wb", mtime=0) as gz:
             info.mode = 0o755 if name.startswith(("bin/", "deploy/")) else 0o644
             tar.addfile(info, io.BytesIO(data))
 assets["domain-monitor-linux-arm64.tar.gz"] = archive.getvalue()
+# The public bootstrap verifies the exact archive before executing anything from it.
+bootstrap = (root/"install.sh").read_text()
+for key,value in (("version",version),("archive_sha",digest(archive.getvalue()))):
+    bootstrap,count=re.subn("^"+key+"=.*$",key+"="+value,bootstrap,flags=re.M)
+    if count!=1:
+        sys.exit("Invalid installer template")
+assets["install.sh"] = bootstrap.encode()
 assets["SHA256SUMS"] = "".join(f"{digest(v)}  {k}\n" for k,v in sorted(assets.items())).encode()
 for name,data in assets.items():
     path = out / name
     path.write_bytes(data)
-    path.chmod(0o755 if name.endswith("-aarch64") else 0o644)
+    path.chmod(0o755 if name.endswith(("-aarch64",".sh")) else 0o644)
     print(name, len(data), digest(data))

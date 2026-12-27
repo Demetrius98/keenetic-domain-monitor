@@ -1,6 +1,7 @@
 mod db;
 mod dns;
 mod engine;
+mod github;
 mod model;
 mod probe;
 mod release;
@@ -150,14 +151,32 @@ async fn start() -> Result<()> {
         );
         return Ok(());
     }
-    if cmd == "init" {
+    let fresh = cmd == "init-new";
+    if cmd == "init" || fresh {
         std::fs::create_dir_all(&dir)?;
         ensure!(
             !dir.join("login.hash").exists(),
             "Учётная запись уже создана"
         );
         let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
+        if fresh {
+            use rand::{Rng, distributions::Alphanumeric};
+            ensure!(
+                lan.is_private() && std::fs::read_dir(&dir)?.next().is_none(),
+                "Требуется пустой каталог и локальный адрес роутера"
+            );
+            let _local = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                .context("Локальный порт занят")?;
+            let _https = std::net::TcpListener::bind((lan, port))
+                .context("Проверьте DM_LAN и доступность порта")?;
+            line = rand::rngs::OsRng
+                .sample_iter(&Alphanumeric)
+                .take(28)
+                .map(char::from)
+                .collect();
+        } else {
+            std::io::stdin().read_line(&mut line)?;
+        }
         let pw = line.trim();
         ensure!(
             pw.len() >= 16 && pw.len() <= 200,
@@ -188,7 +207,12 @@ async fn start() -> Result<()> {
         save_private(&config, toml::to_string_pretty(&cfg)?.as_bytes())?;
         tls(&dir, lan.into())?;
         save_private(&dir.join("login.hash"), hash.as_bytes())?;
-        println!("Инициализировано доменов: {}", db.targets()?.len());
+        if fresh {
+            upgrade::new_install(&dir)?;
+            println!("{pw}");
+        } else {
+            println!("Инициализировано доменов: {}", db.targets()?.len());
+        }
         return Ok(());
     }
     ensure!(cmd == "serve", "Ожидается init, serve или probe");

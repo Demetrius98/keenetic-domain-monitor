@@ -494,7 +494,7 @@ function updateForm(){
  <small>${data.settings.mail.enabled?'Адрес получателя задан в разделе «Почта».':'Отправка писем выключена. Настройте её в разделе «Почта».'}</small>
  </div>
  <div class="card box"><h2>Защита при установке</h2>
- <p>Проверка подписи, резервная копия и автоматический откат включены всегда. Монитор ненадолго перезапустится. После установки потребуется повторный вход.</p>
+ <p>${data.upgrades.github?"Две независимые проверки SHA-256 по данным GitHub.":"Проверка подписи издателя."} Резервная копия и автоматический откат включены всегда. Монитор ненадолго перезапустится. После установки потребуется повторный вход.</p>
  <div id="updatePrevious"></div></div>
  <div class="card box"><h2>История обновлений</h2><div id="updateHistory"></div></div>
  <div class="buttons"><small id="updateDirty"></small><button class="primary">Сохранить настройки обновлений</button></div>
@@ -659,7 +659,7 @@ document.addEventListener('submit',async ev=>{
  if(f.id==='pref-updates'){
  const el=f.elements;
  const policy={mode:el.mode.value,channel:el.channel.value,hours:+el.hours.value,start:minutes(el.start.value),end:minutes(el.end.value),email:el.email.checked};
- if(policy.mode==='auto'&&data.upgrades.policy.mode!=='auto'&&!confirm('Разрешить установку подписанных версий без подтверждения в выбранное время?'))return;
+ if(policy.mode==='auto'&&data.upgrades.policy.mode!=='auto'&&!confirm('Разрешить автоматическую установку проверенных версий в выбранное время?'))return;
  await call('upgrade_config',{policy});data.upgrades.policy=policy;
  delete f.dataset.dirty;$('updateDirty').textContent='';
  }else if(f.id==='pref-account'){
