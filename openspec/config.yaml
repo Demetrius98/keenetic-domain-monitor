@@ -2,6 +2,9 @@ schema: spec-driven
 
 context: |
   Language: Russian
-  All artifacts must be written in Russian.
+  Write artifact content in Russian.
+  Name each new change in English using YYYYMMDD-change-name.
+  Use the local creation date (YYYYMMDD), a hyphen, and a short English name in lowercase kebab-case.
+  Examples include 20261229-changename and 20261229-add-ram-alerts.
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
 skillsScope: project
