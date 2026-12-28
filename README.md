@@ -92,3 +92,7 @@ opkg update && opkg install curl ca-bundle && s=$(curl -qfsSL --proto '=https' -
 | Письма не приходят | Отправьте тестовое письмо, проверьте вкладку **События** и значок конверта под именем домена. |
 
 [Подробное руководство](https://github.com/Demetrius98/keenetic-domain-monitor/blob/main/docs/guide.md) · [Удалённый доступ через KeenDNS](https://github.com/Demetrius98/keenetic-domain-monitor/blob/main/docs/guide.md#доступ-через-keendns) · [Резервная копия](https://github.com/Demetrius98/keenetic-domain-monitor/blob/main/docs/guide.md#резервная-копия) · [Сборка из исходников](https://github.com/Demetrius98/keenetic-domain-monitor/blob/main/docs/guide.md#сборка-и-тесты)
+
+## Для разработчиков
+
+В [OpenSpec](https://github.com/Demetrius98/keenetic-domain-monitor/tree/main/openspec/specs) описано, как монитор должен вести себя при сбоях, обновлении и длительной работе. В [руководстве по разработке](https://github.com/Demetrius98/keenetic-domain-monitor/blob/main/docs/testing.md) есть примеры работы с Codex, список тестов и команды для измерения покрытия. Для установки монитора на роутер эти инструменты не нужны.

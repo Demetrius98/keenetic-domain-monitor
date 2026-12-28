@@ -449,6 +449,57 @@ mod tests {
         assert_eq!(s.timing("https"), Some(15));
     }
     #[test]
+    fn distinguishes_local_dns_failure_from_connectivity_loss() {
+        let t = Target::default();
+        let mut sample = Sample::default();
+        sample.dns.push(Answer {
+            server: "Keenetic".into(),
+            status: "error".into(),
+            detail: "NXDomain".into(),
+            ..Default::default()
+        });
+        assert!(diagnose(&t, &sample, true).1.contains("не существует"));
+        sample.dns.push(Answer {
+            server: "External".into(),
+            status: "ok".into(),
+            ips: vec!["192.0.2.1".parse().unwrap()],
+            ..Default::default()
+        });
+        let (state, cause) = diagnose(&t, &sample, true);
+        assert_eq!(state, "down");
+        assert!(cause.contains("DNS роутера"));
+        assert!(diagnose(&t, &sample, false).1.contains("интернет"));
+        sample.dns[0].ips.push("192.168.1.1".parse().unwrap());
+        assert!(
+            diagnose(&t, &sample, true)
+                .1
+                .contains("Локальные адреса исключены")
+        );
+    }
+
+    #[test]
+    fn partial_dns_reply_and_mandatory_http3_are_visible() {
+        let mut t = Target::default();
+        let mut s = Sample::default();
+        s.ips.push("1.1.1.1".parse().unwrap());
+        s.tests.insert("https4".into(), Test::new("ok", 1, "200"));
+        s.dns.push(Answer {
+            server: "Keenetic".into(),
+            status: "truncated".into(),
+            ..Default::default()
+        });
+        assert_eq!(diagnose(&t, &s, true).0, "partial");
+        s.dns[0].status = "ok".into();
+        s.tests
+            .insert("quic4".into(), Test::new("unknown", 1, "timeout"));
+        assert_eq!(diagnose(&t, &s, true).0, "up");
+        t.require_quic = true;
+        let (state, why) = diagnose(&t, &s, true);
+        assert_eq!(state, "partial");
+        assert!(why.contains("HTTP/3"));
+    }
+
+    #[test]
     fn dns_down() {
         assert_eq!(
             diagnose(&Target::default(), &Sample::default(), true).0,

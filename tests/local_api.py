@@ -12,7 +12,8 @@ import tempfile
 import time
 
 root = Path(__file__).resolve().parent.parent
-binary = root / "target/debug/domain-monitor"
+target = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target")
+binary = target / "debug/domain-monitor"
 with tempfile.TemporaryDirectory() as d:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

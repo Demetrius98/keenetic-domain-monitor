@@ -167,6 +167,92 @@ pub async fn resolve(t: &Target, c: &Settings) -> Vec<Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hickory_proto::rr::{Record, rdata::A};
+
+    fn question() -> Message {
+        let mut q = Message::new();
+        q.set_id(73).add_query(Query::query(
+            Name::from_ascii("example.org.").unwrap(),
+            RecordType::A,
+        ));
+        q
+    }
+
+    fn reply(request: &[u8]) -> Result<Vec<u8>> {
+        let mut msg = Message::from_vec(request)?;
+        let name = msg.queries()[0].name().clone();
+        msg.set_message_type(MessageType::Response)
+            .add_answer(Record::from_rdata(
+                name,
+                120,
+                RData::A(A::new(192, 0, 2, 1)),
+            ));
+        Ok(msg.to_vec()?)
+    }
+
+    #[tokio::test]
+    async fn udp_and_tcp_return_the_same_answer() -> Result<()> {
+        let udp = UdpSocket::bind("127.0.0.1:0").await?;
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let udp_addr = udp.local_addr()?;
+        let tcp_addr = tcp.local_addr()?;
+        let server = async {
+            let mut buf = [0; 512];
+            let (n, src) = udp.recv_from(&mut buf).await?;
+            udp.send_to(&reply(&buf[..n])?, src).await?;
+            let (mut client, _) = tcp.accept().await?;
+            let len = client.read_u16().await? as usize;
+            ensure!(len <= buf.len(), "oversized fixture request");
+            client.read_exact(&mut buf[..len]).await?;
+            let response = reply(&buf[..len])?;
+            client.write_u16(response.len() as u16).await?;
+            client.write_all(&response).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let checks = async {
+            let a = exchange(udp_addr, question(), false).await?;
+            let b = exchange(tcp_addr, question(), true).await?;
+            assert_eq!(a.answers(), b.answers());
+            assert_eq!(a.answers().len(), 1);
+            assert_eq!(a.answers()[0].ttl(), 120);
+            assert_eq!(a.answers()[0].data(), Some(&RData::A(A::new(192, 0, 2, 1))));
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::try_join!(server, checks)
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wrong_id_or_question_is_rejected() -> Result<()> {
+        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = sock.local_addr()?;
+        for mismatch_id in [true, false] {
+            let server = async {
+                let mut buf = [0; 512];
+                let (_, src) = sock.recv_from(&mut buf).await?;
+                let mut msg = question();
+                msg.set_message_type(MessageType::Response);
+                if mismatch_id {
+                    msg.set_id(74);
+                } else {
+                    msg.queries_mut()[0].set_query_type(RecordType::AAAA);
+                }
+                sock.send_to(&msg.to_vec()?, src).await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            let (sent, received) = timeout(Duration::from_secs(5), async {
+                tokio::join!(server, exchange(addr, question(), false))
+            })
+            .await?;
+            sent?;
+            assert_eq!(received.unwrap_err().to_string(), "Некорректный ответ DNS");
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn echo_question_rejected() {
         let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
