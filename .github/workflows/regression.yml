@@ -1,0 +1,41 @@
+name: Regression tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      OPENSPEC_TELEMETRY: "0"
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install build and test dependencies
+        run: |
+          rustup toolchain install stable --profile minimal --component llvm-tools-preview --component rustfmt
+          npm ci --ignore-scripts
+      - name: Check formatting and run regression tests
+        run: |
+          cargo fmt --all -- --check
+          npm test
+      - name: Test the dashboard in Chromium
+        env:
+          DM_TEST_BROWSER: chromium
+        run: |
+          ./node_modules/.bin/playwright-core install chromium --only-shell
+          npm run test:ui
+      - name: Check Rust and critical function coverage
+        run: npm run coverage:check
