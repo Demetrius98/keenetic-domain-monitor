@@ -312,6 +312,10 @@ async fn start() -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
+#[path = "../tests/rust/support.rs"]
+mod support;
+
 #[test]
 fn local_boundary() {
     let lan = "192.168.1.1".parse().unwrap();

@@ -1108,3 +1108,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/rust/db.rs"]
+mod regression;

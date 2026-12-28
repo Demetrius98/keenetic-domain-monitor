@@ -108,6 +108,10 @@ mod tests {
         let check =
             |v: &str, b: &[u8]| verify(key.public_key().as_ref(), v, b, sig.as_ref()).is_ok();
         assert!(check("1.4.2", &bin));
+        assert!(!check("1.4.2", &bin[..60]));
+        let mut other = bin;
+        other[18] = 62;
+        assert!(!check("1.4.2", &other));
         assert!(!check("1.4.3", &bin));
         bin[99] = 42;
         assert!(!check("1.4.2", &bin));

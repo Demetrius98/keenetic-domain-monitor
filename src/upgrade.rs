@@ -11,6 +11,10 @@ use tokio::sync::Semaphore;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 use crate::github::{check_digest, enrollment, github, verify_bytes};
 fn enrolled() -> bool {
+    #[cfg(test)]
+    if regression::SERVICE.try_with(|_| ()).is_ok() {
+        return true;
+    }
     enrollment(Path::new(CONTROL), Path::new(KEY))
 }
 const SETTINGS: &str = "upgrades.json";
@@ -107,6 +111,10 @@ pub struct Manager {
     gate: Semaphore,
 }
 fn installer(a: &State) -> Option<Report> {
+    #[cfg(test)]
+    if let Ok(status) = regression::SERVICE.try_with(Clone::clone) {
+        return Some(status);
+    }
     if a.test_mode || a.dir != Path::new(DATA) || !(enrolled() || Path::new(KEY).is_file()) {
         return None;
     }
@@ -491,3 +499,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/rust/upgrade.rs"]
+mod regression;

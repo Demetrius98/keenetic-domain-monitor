@@ -24,6 +24,12 @@ with tempfile.TemporaryDirectory() as d:
     env = {k: v for k, v in os.environ.items() if not k.startswith("DM_")}
     env.update(DM_PREVIEW="1", DM_PORT=str(port), DM_DATA=d,
                DM_KEENDNS_HOST="monitor.example.org", DM_KEENDNS_PORT=str(proxy_port))
+    version = subprocess.check_output([binary, "--version"], env=env, text=True)
+    assert version.startswith("Domain Monitor ")
+    for args in (["probe", "bad/name"], ["init", "example.org"], ["init-new"]):
+        failed = subprocess.run([binary, *args], env=dict(env, DM_LAN="127.0.0.1"),
+                                input=b"short\n", capture_output=True)
+        assert failed.returncode != 0 and not (Path(d)/"login.hash").exists()
     password = secrets.token_hex(16)
     subprocess.run([binary, "init", "example.org"], input=(password+"\n").encode(), env=env, check=True)
     # Reproduce a 0.2.3 database with only the last per-protocol results.
@@ -66,7 +72,16 @@ with tempfile.TemporaryDirectory() as d:
                 if action == "login":
                     headers["Cookie"] = r.getheader("Set-Cookie").split(";")[0]
                 return json.loads(data)
+        for path, mime in [("/app.css","text/css"), ("/app.js","text/javascript"),
+                           ("/plot.css","text/css"), ("/plot.js","text/javascript")]:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request("GET", path)
+            response = c.getresponse()
+            assert response.status == 200 and response.getheader("Content-Type").startswith(mime)
+            assert response.read() and response.getheader("Cache-Control") == "no-store"
+            c.close()
         request("status", 401)
+        request("login",400,username="x"*257,password="")
         for op in ("upgrade_config","upgrade_check","upgrade_install","upgrade_rollback"):
             request(op,401)
         request("metrics",401)
@@ -75,6 +90,14 @@ with tempfile.TemporaryDirectory() as d:
         request("create_group",401,name="Ignored")
         request("login", 401, password=password)
         request("login", username="monitor", password=password)
+        headers["Sec-Fetch-Site"] = "cross-site"
+        request("status", 403)
+        del headers["Sec-Fetch-Site"]
+        request("invalid", 400)
+        request("account", 400, username="monitor", current_password=password)
+        request("account", 400, username="valid", current_password="")
+        request("mailtest", 400)
+        assert request("events",before=0) == []
         initial = request("status")["upgrades"]
         policy = initial["policy"]
         assert policy == dict(mode="confirm",hours=6,start=180,end=300,email=True,channel="stable")
@@ -244,6 +267,11 @@ with tempfile.TemporaryDirectory() as d:
         assert request("status")["settings"]["days"]==365
         assert request("status")["settings"]["interval"]==600
         print("Legacy migration, credentials, session invalidation, restart and email settings OK")
+        request("check", name="example.org")
+        request("check", 400, name="example.org")
+        assert "example.org" in request("status")["queued"]
+        request("check", 400, name="none.example")
+        request("notify_down",400,name="example.org",enabled="invalid")
         request("logout")
         request("status", 401)
         print("Local API, domain lifecycle, scheduling, mail validation, secret handling and logout OK")

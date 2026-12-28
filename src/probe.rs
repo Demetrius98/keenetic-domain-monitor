@@ -40,8 +40,11 @@ async fn measure<F: std::future::Future<Output = Result<Test>>>(limit: Duration,
     }
 }
 async fn tls(name: &str, addr: SocketAddr) -> Result<Test> {
+    tls_with(name, addr, tls_config()).await
+}
+async fn tls_with(name: &str, addr: SocketAddr, config: Arc<ClientConfig>) -> Result<Test> {
     let s = TcpStream::connect(addr).await?;
-    let stream = tokio_rustls::TlsConnector::from(tls_config())
+    let stream = tokio_rustls::TlsConnector::from(config)
         .connect(ServerName::try_from(name.to_owned())?, s)
         .await?;
     let cert = stream
@@ -100,7 +103,9 @@ async fn web(t: &Target, addr: SocketAddr, secure: bool, lim: Duration) -> Resul
     Ok(response(r.status(), r.headers().get("location")))
 }
 async fn h3check(t: &Target, addr: SocketAddr) -> Result<Test> {
-    let mut tls = (*tls_config()).clone();
+    h3_with(t, addr, (*tls_config()).clone()).await
+}
+async fn h3_with(t: &Target, addr: SocketAddr, mut tls: ClientConfig) -> Result<Test> {
     tls.alpn_protocols = vec![b"h3".to_vec()];
     let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls)?;
     let mut ep = quinn::Endpoint::client(
@@ -318,13 +323,21 @@ pub fn diagnose(t: &Target, s: &Sample, online: bool) -> (&'static str, String) 
     ("up", "Обязательные проверки пройдены".into())
 }
 pub async fn run(t: &Target, c: &Settings, online: bool) -> Sample {
+    run_with(t, c, online, dns::resolve).await
+}
+async fn run_with(
+    t: &Target,
+    c: &Settings,
+    online: bool,
+    resolve: impl AsyncFn(&Target, &Settings) -> Vec<Answer>,
+) -> Sample {
     let start = Instant::now();
     let mut attempt = 0;
     loop {
         let mut s = Sample {
             ts: now(),
             tries: attempt + 1,
-            dns: dns::resolve(t, c).await,
+            dns: resolve(t, c).await,
             ..Default::default()
         };
         for d in s.dns.iter().filter(|a| a.server.starts_with("Keenetic")) {
@@ -365,16 +378,18 @@ pub async fn run(t: &Target, c: &Settings, online: bool) -> Sample {
     }
 }
 pub async fn internet() -> [Test; 2] {
-    async fn point(ip: &str) -> Test {
-        let addr = ip.parse::<IpAddr>().unwrap();
+    check_points(([1, 1, 1, 1], 443).into(), ([8, 8, 8, 8], 443).into()).await
+}
+async fn check_points(a: SocketAddr, b: SocketAddr) -> [Test; 2] {
+    async fn point(addr: SocketAddr) -> Test {
         measure(Duration::from_secs(4), async {
-            let s = TcpStream::connect((addr, 443)).await?;
-            ensure!(s.peer_addr()?.ip() == addr);
-            Ok(Test::new("ok", 0, ip))
+            let s = TcpStream::connect(addr).await?;
+            ensure!(s.peer_addr()? == addr);
+            Ok(Test::new("ok", 0, addr.ip().to_string()))
         })
         .await
     }
-    let (a, b) = tokio::join!(point("1.1.1.1"), point("8.8.8.8"));
+    let (a, b) = tokio::join!(point(a), point(b));
     [a, b]
 }
 #[cfg(test)]
@@ -507,3 +522,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/rust/probe.rs"]
+mod regression;

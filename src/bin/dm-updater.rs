@@ -484,11 +484,14 @@ mod tests {
                     n += k;
                 }
                 let bytes = fs::read(&app).unwrap();
-                let version = if bytes.starts_with(b"\x7fELF") {
-                    "0.4.1"
-                } else {
-                    "0.4.0"
-                };
+                let version =
+                    if bytes.starts_with(b"\x7fELF") && app.with_file_name("unhealthy").exists() {
+                        "0.0.0"
+                    } else if bytes.starts_with(b"\x7fELF") {
+                        "0.4.1"
+                    } else {
+                        "0.4.0"
+                    };
                 let _ = write!(
                     s,
                     "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n{version}"
@@ -530,6 +533,26 @@ mod tests {
             ensure!(!test.data.join("dm-request").exists(), "pending job");
             Ok(())
         };
+        // A failed backup must restart the unchanged version without a pending job.
+        fs::remove_file(test.data.join("config.toml"))?;
+        submit(11, false, false)?;
+        assert!(
+            report(&root)
+                .unwrap()
+                .message
+                .contains("Резервная копия не создана")
+        );
+        assert_eq!(fs::read(&test.app)?, b"0.4.0");
+        assert!(!test.priv_path("pending").exists());
+        fs::write(test.data.join("config.toml"), b"before")?;
+        // A running process that reports the wrong version must roll back too.
+        fs::write(root.join("unhealthy"), b"")?;
+        submit(10, false, false)?;
+        assert_eq!(report(&root).unwrap().blocked, "0.4.1");
+        assert_eq!(fs::read(&test.app)?, b"0.4.0");
+        assert_eq!(fs::read(test.data.join("monitor.db"))?, b"before");
+        assert!(!test.priv_path("pending").exists());
+        fs::remove_file(root.join("unhealthy"))?;
         submit(1, false, true)?;
         assert!(report(&root).unwrap().message.contains("Подпись"));
         assert_eq!(fs::read(&test.app)?, b"0.4.0");
@@ -560,6 +583,46 @@ mod tests {
         test.cycle()?;
         assert_eq!(fs::read(&test.app)?, b"0.4.0");
         assert_eq!(fs::read(test.data.join("monitor.db"))?, b"new measurements");
+        // A durable success report wins over the remaining pending marker.
+        let mut committed = report(&root).unwrap();
+        committed.id = job.id;
+        committed.version = job.to.clone();
+        test.status(&committed)?;
+        fs::write(test.priv_path("pending"), serde_json::to_vec(&job)?)?;
+        fs::write(test.priv_path("original"), b"old version")?;
+        fs::write(&test.app, b"committed")?;
+        test.cycle()?;
+        assert_eq!(fs::read(&test.app)?, b"committed");
+        assert_eq!(fs::read(test.priv_path("previous"))?, b"old version");
+        assert!(!test.priv_path("pending").exists());
+        // An absent WAL must not bring a stale sidecar back on recovery.
+        fs::remove_file(test.data.join("monitor.db-wal"))?;
+        test.backup()?;
+        assert!(!test.priv_path("monitor.db-wal").exists());
+        for name in ["monitor.db-wal", "monitor.db-shm"] {
+            fs::write(test.data.join(name), b"stale")?;
+        }
+        fs::copy(&test.app, test.priv_path("original"))?;
+        test.restore()?;
+        for name in ["monitor.db-wal", "monitor.db-shm"] {
+            assert!(!test.data.join(name).exists());
+        }
+        // Repeating after cleanup must also work when neither side has a WAL.
+        test.backup()?;
+        test.restore()?;
+        assert_eq!(fs::read(&test.app)?, b"committed");
+        // An unreadable backup must never replace a working executable.
+        fs::remove_file(test.priv_path("original"))?;
+        fs::create_dir(test.priv_path("original"))?;
+        fs::write(test.priv_path("original/invalid"), b"bad")?;
+        assert!(test.restore().is_err());
+        assert_eq!(fs::read(&test.app)?, b"committed");
+        for invalid in [vec![0; 1025], b"invalid".to_vec()] {
+            fs::write(test.data.join("dm-request"), invalid)?;
+            assert!(test.cycle().is_err());
+            assert!(!test.data.join("dm-request").exists());
+        }
+        test.cycle()?;
         drop(TcpStream::connect(("127.0.0.1", test.port))?);
         handle.join().unwrap();
         fs::remove_dir_all(root)?;

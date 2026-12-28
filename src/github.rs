@@ -94,6 +94,16 @@ pub async fn github(path: &str, limit: usize) -> Result<Vec<u8>> {
     }
     request(path, limit).await
 }
+async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    #[cfg(test)]
+    if let Ok(reply) =
+        regression::RESPONSES.try_with(|responses| responses.borrow_mut().pop_front())
+    {
+        return Ok(reply.expect("unexpected GitHub request"));
+    }
+    request.send().await.map_err(|_| Temporary.into())
+}
+
 async fn request(path: &str, limit: usize) -> Result<Vec<u8>> {
     let client = reqwest::Client::builder()
         .https_only(true)
@@ -103,24 +113,23 @@ async fn request(path: &str, limit: usize) -> Result<Vec<u8>> {
         .connect_timeout(Duration::from_secs(10))
         .user_agent("Keenetic-Domain-Monitor")
         .build()?;
-    let network = || Temporary;
     let asset = path.starts_with("assets/");
-    let mut r = client
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases{sep}{path}",
-            sep = if path.starts_with("?") { "" } else { "/" }
-        ))
-        .header(
-            "Accept",
-            if asset {
-                "application/octet-stream"
-            } else {
-                "application/vnd.github+json"
-            },
-        )
-        .send()
-        .await
-        .map_err(|_| network())?;
+    let mut r = send(
+        client
+            .get(format!(
+                "https://api.github.com/repos/{REPO}/releases{sep}{path}",
+                sep = if path.starts_with("?") { "" } else { "/" }
+            ))
+            .header(
+                "Accept",
+                if asset {
+                    "application/octet-stream"
+                } else {
+                    "application/vnd.github+json"
+                },
+            ),
+    )
+    .await?;
     // Only follow redirects to GitHub release asset hosts.
     if asset && r.status().is_redirection() {
         let u = r
@@ -144,7 +153,7 @@ async fn request(path: &str, limit: usize) -> Result<Vec<u8>> {
                 ),
             "Неизвестный адрес загрузки GitHub"
         );
-        r = client.get(u).send().await.map_err(|_| network())?
+        r = send(client.get(u)).await?
     }
     match r.status().as_u16() {
         200 => (),
@@ -155,7 +164,7 @@ async fn request(path: &str, limit: usize) -> Result<Vec<u8>> {
         code => bail!("GitHub вернул HTTP {code}"),
     }
     let mut body = Vec::new();
-    while let Some(b) = r.chunk().await.map_err(|_| network())? {
+    while let Some(b) = r.chunk().await.map_err(|_| Temporary)? {
         ensure!(
             body.len() + b.len() <= limit,
             "Слишком большой ответ GitHub"
@@ -190,3 +199,7 @@ mod tests {
         assert!(authenticate(&row, "0.5.0", &bytes).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/rust/github.rs"]
+pub(crate) mod regression;

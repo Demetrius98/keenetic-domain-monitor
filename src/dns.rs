@@ -47,7 +47,7 @@ async fn exchange(server: SocketAddr, q: Message, tcp: bool) -> Result<Message> 
 }
 async fn ask(
     domain: &str,
-    server: IpAddr,
+    server: SocketAddr,
     label: &str,
     kind: RecordType,
     tcp: bool,
@@ -55,7 +55,7 @@ async fn ask(
 ) -> Answer {
     let start = Instant::now();
     let mut a = Answer {
-        server: format!("{label} · {server}"),
+        server: format!("{label} · {}", server.ip()),
         transport: if tcp { "TCP" } else { "UDP" }.into(),
         kind: kind.to_string(),
         status: "error".into(),
@@ -71,7 +71,7 @@ async fn ask(
             q.set_id(rand::random())
                 .set_recursion_desired(true)
                 .add_query(Query::query(name.clone(), kind));
-            let r = exchange((server, 53).into(), q, tcp).await?;
+            let r = exchange(server, q, tcp).await?;
             if r.truncated() {
                 a.status = "truncated".into();
                 a.detail = "TC · см. ответ TCP".into();
@@ -153,7 +153,7 @@ pub async fn resolve(t: &Target, c: &Settings) -> Vec<Answer> {
             for tcp in [false, true] {
                 jobs.push(ask(
                     &t.name,
-                    ip,
+                    (ip, 53).into(),
                     label,
                     family,
                     tcp,
@@ -270,3 +270,7 @@ mod tests {
         assert!(exchange(peer, q, false).await.is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/rust/dns.rs"]
+mod regression;

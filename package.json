@@ -8,10 +8,13 @@
   "scripts": {
     "spec": "openspec",
     "spec:check": "openspec validate --all --strict --no-interactive",
-    "test": "npm run spec:check && . ./deploy/dev-env.sh && cargo test --locked && cargo build --locked --bin domain-monitor && python3 tests/local_api.py && python3 tests/installer.py",
+    "test": "npm run spec:check && python3 tests/check_coverage.py && . ./deploy/dev-env.sh && cargo test --locked && cargo build --locked --bin domain-monitor && python3 tests/local_api.py && python3 tests/installer.py",
+    "test:ui": ". ./deploy/dev-env.sh && cargo build --locked --bin domain-monitor && python3 tests/browser.py",
+    "coverage:check": "npm run coverage -- --api --check",
     "coverage": ". ./deploy/dev-env.sh && python3 tests/coverage.py"
   },
   "devDependencies": {
-    "@fission-ai/openspec": "2.4.2"
+    "@fission-ai/openspec": "2.4.2",
+    "playwright-core": "1.65.0"
   }
 }

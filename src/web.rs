@@ -611,3 +611,7 @@ mod tests {
         assert!(f.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/rust/web.rs"]
+mod regression;

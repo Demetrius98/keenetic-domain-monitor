@@ -89,6 +89,12 @@ pub async fn deliver(c: &Mail, body: &str) -> Result<()> {
         "Не заполнены параметры SMTP"
     );
     let host = domain(&c.host)?;
+    let msg = message(c, body)?;
+    let mailer = transport(c, &host)?;
+    tokio::time::timeout(Duration::from_secs(25), mailer.send(msg)).await??;
+    Ok(())
+}
+fn message(c: &Mail, body: &str) -> Result<Message> {
     let from = c.from.parse::<lettre::Address>()?;
     let to = c.to.parse::<lettre::Address>()?;
     let msg = Message::builder()
@@ -107,10 +113,13 @@ pub async fn deliver(c: &Mail, body: &str) -> Result<()> {
                 .collect::<String>()
         ))
         .body(body.to_owned())?;
+    Ok(msg)
+}
+fn transport(c: &Mail, host: &str) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
     let builder = if c.port == 465 {
-        AsyncSmtpTransport::<Tokio1Executor>::relay(&host)?
+        AsyncSmtpTransport::<Tokio1Executor>::relay(host)?
     } else {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&host)?
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)?
     };
     let user = if c.login.is_empty() {
         &c.from
@@ -122,8 +131,7 @@ pub async fn deliver(c: &Mail, body: &str) -> Result<()> {
         .credentials(Credentials::new(user.clone(), c.password.clone()))
         .timeout(Some(Duration::from_secs(12)))
         .build();
-    tokio::time::timeout(Duration::from_secs(25), mailer.send(msg)).await??;
-    Ok(())
+    Ok(mailer)
 }
 fn mail_body(db: &Db, batch: &[Notice]) -> String {
     batch
@@ -137,7 +145,14 @@ fn mail_body(db: &Db, batch: &[Notice]) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
-pub async fn mailer(app: State, mut rx: mpsc::Receiver<Notice>) {
+pub async fn mailer(app: State, rx: mpsc::Receiver<Notice>) {
+    send_batches(app, rx, deliver).await
+}
+async fn send_batches(
+    app: State,
+    mut rx: mpsc::Receiver<Notice>,
+    send: impl AsyncFn(&Mail, &str) -> Result<()>,
+) {
     while let Some(first) = rx.recv().await {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let mut batch = vec![first];
@@ -154,7 +169,7 @@ pub async fn mailer(app: State, mut rx: mpsc::Receiver<Notice>) {
             if body.is_empty() {
                 break;
             }
-            let ok = deliver(&cfg.mail, &body).await.is_ok();
+            let ok = send(&cfg.mail, &body).await.is_ok();
             if ok || n == 2 {
                 let _ = app.db.lock().unwrap().event(
                     "Почта",
@@ -172,10 +187,13 @@ pub async fn mailer(app: State, mut rx: mpsc::Receiver<Notice>) {
     }
 }
 pub async fn internet(app: State) {
+    monitor_connection(app, probe::internet).await
+}
+async fn monitor_connection(app: State, check: impl AsyncFn() -> [Test; 2]) {
     let mut lost = 0;
     let mut alert = app.db.lock().unwrap().flag("outage") == "1";
     loop {
-        let [a, b] = probe::internet().await;
+        let [a, b] = check().await;
         let status = match (a.ok(), b.ok()) {
             (true, true) => "up",
             (false, false) => "down",
@@ -317,6 +335,13 @@ fn daily(app: &State, c: &Settings, stamp: i64) {
     app.alert(body);
 }
 pub async fn scheduler(app: State) {
+    schedule(app, |a, t, c, time| check_target(a, t, c, time, probe::run)).await
+}
+
+async fn schedule<F: Future<Output = ()> + Send + 'static>(
+    app: State,
+    job: fn(State, Target, Settings, i64) -> F,
+) {
     let mut last = 0;
     let mut targets = vec![];
     let mut changed = app.changes.subscribe();
@@ -362,29 +387,35 @@ pub async fn scheduler(app: State) {
             app.notify()
         }
         for t in start {
-            let a = app.clone();
-            let c = cfg.clone();
-            tokio::spawn(async move {
-                let sample = probe::run(&t, &c, !a.down()).await;
-                let offline = a.down();
-                let notifications = a.db.lock().unwrap().result(&t, &sample, &c, offline);
-                match notifications {
-                    Ok(notes) => {
-                        for s in notes {
-                            a.alert(s)
-                        }
-                    }
-                    Err(e) => a.error(e),
-                }
-                {
-                    let mut q = a.queue.lock().unwrap();
-                    q.finish(&t.name, (time + t.every(&c)).max(now() + 2));
-                }
-                a.notify();
-            });
+            tokio::spawn(job(app.clone(), t, cfg.clone(), time));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+async fn check_target(
+    a: State,
+    t: Target,
+    c: Settings,
+    time: i64,
+    check: impl AsyncFn(&Target, &Settings, bool) -> Sample,
+) {
+    let sample = check(&t, &c, !a.down()).await;
+    let offline = a.down();
+    let notifications = a.db.lock().unwrap().result(&t, &sample, &c, offline);
+    match notifications {
+        Ok(notes) => {
+            for s in notes {
+                a.alert(s)
+            }
+        }
+        Err(e) => a.error(e),
+    }
+    {
+        let mut q = a.queue.lock().unwrap();
+        q.finish(&t.name, (time + t.every(&c)).max(now() + 2));
+    }
+    a.notify();
 }
 
 #[cfg(test)]
@@ -423,3 +454,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/rust/engine.rs"]
+mod regression;

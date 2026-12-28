@@ -431,3 +431,7 @@ mod tests {
         assert!(!t.active(500));
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/rust/model.rs"]
+mod regression;

@@ -35,6 +35,9 @@ hyper-util = { version="0.1", features=["server-auto","service","tokio"] }
 tokio-stream = { version="0.1", features=["sync"] }
 url = "2"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [profile.release]
 strip = true
 opt-level = "z"
