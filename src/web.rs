@@ -187,14 +187,23 @@ async fn guard(
     d.insert("content-security-policy","default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'".parse().unwrap());
     res
 }
+// Expire every peer, including addresses that never log in again.
+pub(crate) fn prune_attempts(f: &mut std::collections::HashMap<Peer, Vec<i64>>, ts: i64) {
+    f.retain(|_, attempts| {
+        attempts.retain(|n| ts - *n < 300);
+        !attempts.is_empty()
+    });
+}
+
 fn attempt(a: &State, peer: Peer) -> bool {
     let mut f = a.failed.lock().unwrap();
+    let ts = now();
+    prune_attempts(&mut f, ts);
     let attempts = f.entry(peer).or_default();
-    attempts.retain(|n| now() - *n < 300);
     if attempts.len() >= 6 {
         return false;
     }
-    attempts.push(now());
+    attempts.push(ts);
     true
 }
 fn check_password(hash: &str, password: &str) -> bool {
@@ -365,7 +374,7 @@ async fn api(
             .into_response();
     }
     match call(a, v).await {
-        Ok(data) => Json(data).into_response(),
+        Ok(data) => data,
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error":e.to_string()})),
@@ -373,34 +382,46 @@ async fn api(
             .into_response(),
     }
 }
-fn snapshot(a: &State) -> Result<Value> {
+#[derive(serde::Serialize)]
+struct Snapshot {
+    sites: Vec<crate::db::SiteSummary>,
+    events: Vec<Value>,
+    #[serde(flatten)]
+    other: Value,
+}
+fn snapshot(a: &State) -> Result<Response> {
     let mut cfg = a.settings();
     let username = a.account.lock().unwrap().username.clone();
     let has = !cfg.mail.password.is_empty();
     cfg.mail.password.clear();
     let (sites, events, groups) = {
         let db = a.db.lock().unwrap();
-        (db.summary(&db.targets()?)?, db.events()?, db.groups()?)
+        (db.summary()?, db.events()?, db.groups()?)
     };
     let q = a.queue.lock().unwrap();
-    Ok(
-        json!({"ts":now(),"username":username,"settings":cfg,"has_password":has,"internet":a.net.lock().unwrap().clone(),"resources":a.resources.lock().unwrap().clone(),"sites":sites,"groups":groups,"running":q.running,"queued":q.requested,"due":q.due,"events":events,"defaults":Target::default(),"preview":a.test_mode,"upgrades":a.upgrades.view(&a)}),
-    )
+    let other = json!({"ts":now(),"username":username,"settings":cfg,"has_password":has,"internet":a.net.lock().unwrap().clone(),"resources":a.resources.lock().unwrap().clone(),"groups":groups,"running":q.running,"queued":q.requested,"due":q.due,"defaults":Target::default(),"preview":a.test_mode,"upgrades":a.upgrades.view(a)});
+    drop(q);
+    Ok(Json(Snapshot {
+        sites,
+        events,
+        other,
+    })
+    .into_response())
 }
-async fn call(a: State, v: Value) -> Result<Value> {
+async fn call(a: State, v: Value) -> Result<Response> {
     let action = v["action"].as_str().unwrap_or("");
     let name = v["name"].as_str().unwrap_or("");
     match action {
         "status" => return snapshot(&a),
         "upgrade_config" | "upgrade_check" | "upgrade_install" | "upgrade_rollback" => {
-            return crate::upgrade::handle(&a, &v).await;
+            return Ok(Json(crate::upgrade::handle(&a, &v).await?).into_response());
         }
         "events" => {
-            return Ok(json!(
+            let rows =
                 a.db.lock()
                     .unwrap()
-                    .events_page(v["before"].as_i64().unwrap_or(i64::MAX))?
-            ));
+                    .events_page(v["before"].as_i64().unwrap_or(i64::MAX))?;
+            return Ok(Json(rows).into_response());
         }
         "create_group" => {
             a.db.lock().unwrap().create_group(name)?;
@@ -418,15 +439,15 @@ async fn call(a: State, v: Value) -> Result<Value> {
                 let _guard = permit;
                 let reader = crate::db::Db::reader(&dir.join("monitor.db"))?;
                 if availability {
-                    reader.availability(period)
+                    Ok(Json(reader.availability(period)?).into_response())
                 } else if charts {
-                    reader.charts(&name, period)
+                    Ok(Json(reader.charts(&name, period)?).into_response())
                 } else if metrics {
-                    reader.usage(period)
+                    Ok(Json(reader.usage(period)?).into_response())
                 } else if line {
-                    Ok(Value::Array(reader.line(period)?))
+                    Ok(Json(reader.line(period)?).into_response())
                 } else {
-                    reader.history(&name, period)
+                    Ok(Json(reader.history(&name, period)?).into_response())
                 }
             })
             .await?;
@@ -566,5 +587,27 @@ async fn call(a: State, v: Value) -> Result<Value> {
         _ => anyhow::bail!("Неизвестная операция"),
     }
     a.notify();
-    Ok(json!({"ok":true}))
+    Ok(Json(json!({"ok":true})).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn expired_peers_are_removed_without_erasing_recent_failures() {
+        let mut f = std::collections::HashMap::new();
+        let peer = |i| Peer {
+            ip: std::net::Ipv4Addr::new(192, 168, 1, i).into(),
+            via_proxy: false,
+        };
+        for i in 1..=250 {
+            f.insert(peer(i), vec![500, 700]);
+        }
+        f.insert(peer(251), vec![700, 701, 995]);
+        prune_attempts(&mut f, 1000);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[&peer(251)], [701, 995]);
+        prune_attempts(&mut f, 1295);
+        assert!(f.is_empty());
+    }
 }

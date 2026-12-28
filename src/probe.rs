@@ -14,13 +14,13 @@ fn elapsed(t: Instant) -> u64 {
 fn tls_config() -> Arc<ClientConfig> {
     static CONF: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONF.get_or_init(|| {
-        Arc::new(
-            ClientConfig::builder()
-                .with_root_certificates(RootCertStore::from_iter(
-                    webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-                ))
-                .with_no_client_auth(),
-        )
+        let mut config = ClientConfig::builder()
+            .with_root_certificates(RootCertStore::from_iter(
+                webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+            ))
+            .with_no_client_auth();
+        config.resumption = rustls::client::Resumption::in_memory_sessions(8);
+        Arc::new(config)
     })
     .clone()
 }
@@ -85,6 +85,8 @@ async fn web(t: &Target, addr: SocketAddr, secure: bool, lim: Duration) -> Resul
     let u = format!("{scheme}://{}:{}{}", t.name, addr.port(), t.path);
     let cli = reqwest::Client::builder()
         .no_proxy()
+        // Each probe uses its own resolved address and only reads the headers.
+        .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
         .resolve(&t.name, addr)
         .use_preconfigured_tls((*tls_config()).clone())
@@ -317,8 +319,8 @@ pub fn diagnose(t: &Target, s: &Sample, online: bool) -> (&'static str, String) 
 }
 pub async fn run(t: &Target, c: &Settings, online: bool) -> Sample {
     let start = Instant::now();
-    let mut last = Sample::default();
-    for attempt in 0..=c.retries {
+    let mut attempt = 0;
+    loop {
         let mut s = Sample {
             ts: now(),
             tries: attempt + 1,
@@ -354,13 +356,13 @@ pub async fn run(t: &Target, c: &Settings, online: bool) -> Sample {
         s.cause = why;
         s.ts = now();
         s.elapsed = elapsed(start);
-        last = s;
-        if last.state == "up" || attempt == c.retries || !online {
-            break;
+        if s.state == "up" || attempt == c.retries || !online {
+            return s;
         }
+        drop(s);
+        attempt += 1;
         tokio::time::sleep(Duration::from_secs(c.pause)).await;
     }
-    last
 }
 pub async fn internet() -> [Test; 2] {
     async fn point(ip: &str) -> Test {
@@ -378,6 +380,45 @@ pub async fn internet() -> [Test; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn repeated_http_probes_close_their_connections() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Exercise the real transport without contacting any external host.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            for _ in 0..200 {
+                let (mut socket, _) = listener.accept().await?;
+                let mut buf = [0; 512];
+                let mut used = 0;
+                loop {
+                    let n = socket.read(&mut buf[used..]).await?;
+                    ensure!(n > 0, "truncated request");
+                    used += n;
+                    if buf[..used].windows(4).any(|s| s == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .await?;
+                // No idle pool or leaked response may keep this socket open.
+                ensure!(
+                    timeout(Duration::from_secs(3), socket.read(&mut buf)).await?? == 0,
+                    "connection was retained"
+                );
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        let t = Target::from_name("probe.example.org")?;
+        for _ in 0..200 {
+            let result = web(&t, addr, false, Duration::from_secs(5)).await?;
+            assert!(result.ok());
+        }
+        server.await??;
+        Ok(())
+    }
+
     #[test]
     fn udp_silence_not_outage() {
         let t = Target::default();

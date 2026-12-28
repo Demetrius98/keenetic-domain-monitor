@@ -39,12 +39,14 @@ fn tls(dir: &std::path::Path, lan: IpAddr) -> Result<TlsAcceptor> {
         save_private(&c, cert.der().as_ref())?;
         save_private(&dir.join("panel.crt"), cert.pem().as_bytes())?;
     }
-    let conf = rustls::ServerConfig::builder()
+    let mut conf = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(std::fs::read(c)?)],
             PrivatePkcs8KeyDer::from(std::fs::read(k)?).into(),
         )?;
+    // Bound resumable sessions separately for LAN and the KeenDNS listener.
+    conf.session_storage = rustls::server::ServerSessionMemoryCache::new(8);
     Ok(TlsAcceptor::from(Arc::new(conf)))
 }
 async fn serve(

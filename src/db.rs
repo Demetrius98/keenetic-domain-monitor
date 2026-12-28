@@ -1,7 +1,8 @@
 use crate::model::*;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::{Value, json, value::RawValue};
 use std::{collections::VecDeque, path::Path};
 const YEAR: i64 = 365 * 86400;
 fn chart_bucket(period: i64) -> i64 {
@@ -13,6 +14,62 @@ fn chart_bucket(period: i64) -> i64 {
     }
 }
 
+// Keep points packed until Axum writes the response. A tree of JSON Values
+// for every number, copied again into the response, was the main chart peak.
+type LinePoint = (i64, &'static str, Option<u64>, Option<u64>);
+type SamplePoint = (
+    i64,
+    &'static str,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+);
+type UsagePoint = (i64, Option<f64>, Option<f64>, Option<f64>);
+type WebPoint = (i64, Option<u64>, [u64; 4]);
+
+#[derive(Serialize)]
+pub struct History {
+    rows: Vec<SamplePoint>,
+    up: u64,
+    total: u64,
+    bucket: i64,
+    changes: VecDeque<Value>,
+    outages: VecDeque<Value>,
+}
+
+#[derive(Serialize)]
+pub struct Charts {
+    rows: Vec<WebPoint>,
+    counts: [u64; 4],
+    samples: u64,
+    avg: Option<u64>,
+    peak: Option<u64>,
+    bucket: i64,
+    ts: i64,
+}
+
+#[derive(Serialize)]
+pub struct Usage {
+    rows: Vec<UsagePoint>,
+    bucket: i64,
+    samples: u32,
+    avg: [Option<f64>; 3],
+    peak: [Option<f64>; 3],
+    ts: i64,
+}
+
+#[derive(Serialize)]
+pub struct SiteSummary {
+    target: Target,
+    notify_down: bool,
+    last: Option<Box<RawValue>>,
+    n: u64,
+    good: u64,
+    fail: u32,
+    incident: bool,
+}
+
 // Bound chart memory even at one probe per minute. The original rows stay in SQLite.
 #[derive(Default)]
 struct Series {
@@ -22,7 +79,7 @@ struct Series {
     worst: usize,
     sum: [u64; 4],
     count: [u64; 4],
-    rows: Vec<Value>,
+    rows: Vec<SamplePoint>,
 }
 impl Series {
     fn new(period: i64) -> Self {
@@ -63,14 +120,14 @@ impl Series {
             return;
         }
         let mean = |i: usize| (self.sum[i] + self.count[i] / 2).checked_div(self.count[i]);
-        self.rows.push(json!([
+        self.rows.push((
             self.last,
             (["up", "partial", "down"][self.worst]),
             mean(0),
             mean(1),
             mean(2),
-            mean(3)
-        ]));
+            mean(3),
+        ));
         self.sum = [0; 4];
         self.count = [0; 4];
         self.worst = 0;
@@ -97,9 +154,9 @@ impl UsageStats {
     fn averages(&self) -> [Option<f64>; 3] {
         std::array::from_fn(|i| (self.count[i] > 0).then(|| self.sum[i] / f64::from(self.count[i])))
     }
-    fn point(&self, stamp: i64) -> Value {
+    fn point(&self, stamp: i64) -> UsagePoint {
         let [cpu, ram, disk] = self.averages();
-        json!([stamp, cpu, ram, disk])
+        (stamp, cpu, ram, disk)
     }
 }
 
@@ -124,8 +181,8 @@ impl WebBucket {
     fn avg(&self) -> Option<u64> {
         (self.sum + self.count / 2).checked_div(self.count)
     }
-    fn point(&self) -> Value {
-        json!([self.last, self.avg(), self.counts])
+    fn point(&self) -> WebPoint {
+        (self.last, self.avg(), self.counts)
     }
 }
 
@@ -143,8 +200,10 @@ impl From<String> for Notice {
 }
 impl Db {
     pub fn open(file: &Path) -> Result<Self> {
+        // Budget in KiB per connection. Keep a small hot set for writes, and
+        // a smaller one for sequential history scans (one reader at a time).
         let c = Connection::open(file)?;
-        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=2097152; PRAGMA cache_size=-2048;
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=2097152; PRAGMA cache_size=-192;
  CREATE TABLE IF NOT EXISTS sites(name TEXT PRIMARY KEY, opt TEXT NOT NULL,last TEXT,fail INTEGER DEFAULT 0,incident INTEGER DEFAULT 0,expiry INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS domain_groups(name TEXT PRIMARY KEY NOT NULL);
  CREATE TABLE IF NOT EXISTS app_usage(ts INTEGER PRIMARY KEY,cpu REAL,ram INTEGER,disk INTEGER NOT NULL);
@@ -185,7 +244,7 @@ impl Db {
     }
     pub fn reader(file: &Path) -> Result<Self> {
         let c = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        c.execute_batch("PRAGMA cache_size=-2048; PRAGMA query_only=ON;")?;
+        c.execute_batch("PRAGMA cache_size=-96; PRAGMA query_only=ON;")?;
         Ok(Self(c))
     }
     pub fn flag(&self, k: &str) -> String {
@@ -461,21 +520,36 @@ impl Db {
         tx.commit()?;
         Ok(notes)
     }
-    pub fn summary(&self, targets: &[Target]) -> Result<Vec<Value>> {
-        let mut v = vec![];
-        for t in targets {
-            let (n,good):(u64,u64)=self.0.query_row("SELECT count(*),count(CASE WHEN state='up' THEN 1 END) FROM samples WHERE name=? AND ts>=?",params![t.name,now()-86400],|r|Ok((r.get(0)?,r.get(1)?)))?;
-            let (fail, incident): (u32, bool) = self.0.query_row(
-                "SELECT fail,incident FROM sites WHERE name=?",
-                [&t.name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            let notify_down = self.outage_enabled(&t.name)?;
-            v.push(json!({"target":t,"notify_down":notify_down,"last":self.latest(t),"n":n,"good":good,"fail":fail,"incident":incident}))
-        }
-        Ok(v)
+    pub fn daily_counts(&self, name: &str) -> Result<(u64, u64)> {
+        Ok(self.0.query_row("SELECT count(*),count(CASE WHEN state='up' THEN 1 END) FROM samples WHERE name=? AND ts>=?",params![name,now()-86400],|r|Ok((r.get(0)?,r.get(1)?)))?)
     }
-    pub fn charts(&self, name: &str, period: i64) -> Result<Value> {
+    pub fn summary(&self) -> Result<Vec<SiteSummary>> {
+        let targets = self.targets()?;
+        let mut sites = Vec::with_capacity(targets.len());
+        let mut stmt = self
+            .0
+            .prepare("SELECT fail,incident,last FROM sites WHERE name=?")?;
+        for target in targets {
+            let (n, good) = self.daily_counts(&target.name)?;
+            let (fail, incident, raw): (u32, bool, Option<String>) =
+                stmt.query_row([&target.name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            // SQLite already stores the serialized Sample. Validate it without
+            // allocating a second copy of every DNS record and protocol result.
+            let last = raw.and_then(|s| RawValue::from_string(s).ok());
+            let notify_down = self.outage_enabled(&target.name)?;
+            sites.push(SiteSummary {
+                target,
+                notify_down,
+                last,
+                n,
+                good,
+                fail,
+                incident,
+            });
+        }
+        Ok(sites)
+    }
+    pub fn charts(&self, name: &str, period: i64) -> Result<Charts> {
         let period = period.clamp(3600, YEAR);
         let bucket = chart_bucket(period);
         let end = now();
@@ -500,11 +574,17 @@ impl Db {
         if bin.last != 0 {
             rows.push(bin.point())
         }
-        Ok(
-            json!({"rows":rows,"counts":total.counts,"samples":total.count,"avg":total.avg(),"peak":total.peak,"bucket":bucket,"ts":end}),
-        )
+        Ok(Charts {
+            rows,
+            counts: total.counts,
+            samples: total.count,
+            avg: total.avg(),
+            peak: total.peak,
+            bucket,
+            ts: end,
+        })
     }
-    pub fn history(&self, name: &str, period: i64) -> Result<Value> {
+    pub fn history(&self, name: &str, period: i64) -> Result<History> {
         let period = period.clamp(3600, YEAR);
         let since = now() - period;
         let mut series = Series::new(period);
@@ -548,9 +628,14 @@ impl Db {
             outages.truncate(80);
         }
         series.flush();
-        Ok(
-            json!({"rows":series.rows,"up":up,"total":total,"bucket":series.width,"changes":changes,"outages":outages}),
-        )
+        Ok(History {
+            rows: series.rows,
+            up,
+            total,
+            bucket: series.width,
+            changes,
+            outages,
+        })
     }
     pub fn events_page(&self, before: i64) -> Result<Vec<Value>> {
         let mut st = self.0.prepare(
@@ -581,7 +666,7 @@ impl Db {
         )?;
         Ok(())
     }
-    pub fn line(&self, period: i64) -> Result<Vec<Value>> {
+    pub fn line(&self, period: i64) -> Result<Vec<LinePoint>> {
         let period = period.clamp(3600, YEAR);
         let mut series = Series::new(period);
         let mut st = self
@@ -597,12 +682,11 @@ impl Db {
             );
         }
         series.flush();
-        for r in &mut series.rows {
-            if let Some(row) = r.as_array_mut() {
-                row.truncate(4)
-            }
-        }
-        Ok(series.rows)
+        Ok(series
+            .rows
+            .into_iter()
+            .map(|(ts, state, a, b, _, _)| (ts, state, a, b))
+            .collect())
     }
     // Keep the exact number of checks in every state. The existing "line"
     // series keeps the worst state per bucket, which would overcount outages.
@@ -653,7 +737,7 @@ impl Db {
         )?;
         Ok(())
     }
-    pub fn usage(&self, period: i64) -> Result<Value> {
+    pub fn usage(&self, period: i64) -> Result<Usage> {
         let period = period.clamp(3600, YEAR);
         let bucket = chart_bucket(period);
         let end = now();
@@ -681,10 +765,14 @@ impl Db {
         if let Some(t) = last {
             points.push(bin.point(t));
         }
-        Ok(
-            json!({"rows":points,"bucket":bucket,"samples":total.count[2],
-            "avg":total.averages(),"peak":total.max,"ts":end}),
-        )
+        Ok(Usage {
+            rows: points,
+            bucket,
+            samples: total.count[2],
+            avg: total.averages(),
+            peak: total.max,
+            ts: end,
+        })
     }
     pub fn clean(&self, days: i64) -> Result<()> {
         let z = now() - days * 86400;
@@ -753,6 +841,60 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn small_cache_after_repeated_large_scans() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("dm-cache-{:016x}.db", rand::random::<u64>()));
+        let writer = Db::open(&path)?;
+        writer.0.execute(
+            "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<60000)
+            INSERT INTO app_usage SELECT ?1-60*i,0.2,7000000,12000000 FROM seq",
+            [now()],
+        )?;
+        drop(writer);
+        // Measure each handle in isolation, including its page bookkeeping.
+        for kib in [192, 96] {
+            let db = if kib == 192 {
+                Db::open(&path)?
+            } else {
+                Db::reader(&path)?
+            };
+            let actual: i32 = db.0.query_row("PRAGMA cache_size", [], |row| row.get(0))?;
+            assert_eq!(actual, -kib);
+            let mut first = 0;
+            for i in 0..4 {
+                let report = db.usage(YEAR)?;
+                assert_eq!(report.samples, 60001);
+                assert!(report.rows.len() <= 1461);
+                let mut bytes = 0;
+                let mut high = 0;
+                // The connection stays alive and exclusively used by this test thread.
+                let rc = unsafe {
+                    rusqlite::ffi::sqlite3_db_status(
+                        db.0.handle(),
+                        rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+                        &mut bytes,
+                        &mut high,
+                        0,
+                    )
+                };
+                assert_eq!(rc, rusqlite::ffi::SQLITE_OK);
+                if i == 0 {
+                    first = bytes;
+                }
+                assert!(bytes > 0 && bytes < (kib + 64) * 1024, "cache {bytes}");
+                assert!(
+                    bytes <= first + 16 * 1024,
+                    "cache grew from {first} to {bytes}"
+                );
+                if i == 3 {
+                    println!("cache {kib} KiB: first {first}, last {bytes} bytes");
+                }
+            }
+        }
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
     fn usage_stats_and_retention() -> Result<()> {
         let db = Db::open(Path::new(":memory:"))?;
         let end = now() - 2;
@@ -761,7 +903,7 @@ mod tests {
         db.record_usage(end - 60, Some(2.), Some(12), 100)?;
         db.record_usage(end, Some(4.), Some(24), 110)?;
         db.clean(365)?;
-        let stats = db.usage(3600)?;
+        let stats = serde_json::to_value(db.usage(3600)?)?;
         assert_eq!(stats["samples"], 3);
         assert_eq!(stats["avg"], json!([3., 18., 100.]));
         assert_eq!(stats["peak"], json!([4., 24., 110.]));
@@ -770,7 +912,7 @@ mod tests {
             db.0.query_row("SELECT COUNT(*) FROM app_usage", [], |r| r.get::<_, i64>(0))?,
             3
         );
-        assert_eq!(db.usage(YEAR)?["avg"], stats["avg"]);
+        assert_eq!(serde_json::to_value(db.usage(YEAR)?)?["avg"], stats["avg"]);
         Ok(())
     }
 
@@ -806,13 +948,16 @@ mod tests {
             }
             db.result(&t, &s, &cfg, false)?;
         }
-        let h = db.charts(&t.name, 3600)?;
+        let h = serde_json::to_value(db.charts(&t.name, 3600)?)?;
         assert_eq!(h["counts"], json!([2, 1, 2, 1]));
         assert_eq!(h["samples"], 4);
         assert_eq!(h["avg"], 18);
         assert_eq!(h["peak"], 20);
         assert_eq!(h["rows"][2][1], Value::Null);
-        assert_eq!(db.charts(&t.name, YEAR)?["counts"], h["counts"]);
+        assert_eq!(
+            serde_json::to_value(db.charts(&t.name, YEAR)?)?["counts"],
+            h["counts"]
+        );
         db.delete(&t.name)?;
         assert_eq!(
             db.0.query_row("SELECT count(*) FROM https_results", [], |r| r
@@ -835,10 +980,10 @@ mod tests {
             db.0.execute("INSERT INTO line VALUES(?, 'up',1,2)", [ts])?;
         }
         db.clean(365)?;
-        let yearly = db.charts(&t.name, YEAR)?;
+        let yearly = serde_json::to_value(db.charts(&t.name, YEAR)?)?;
         assert!(yearly["rows"].as_array().unwrap().len() <= 1461);
         assert_eq!(yearly["counts"], json!([105120, 0, 0, 0]));
-        let h = db.history(&t.name, YEAR)?;
+        let h = serde_json::to_value(db.history(&t.name, YEAR)?)?;
         assert_eq!(h["total"], 105120);
         assert_eq!(h["up"], 105119);
         assert_eq!(h["outages"][0][0], end - 211 * 300);
@@ -908,7 +1053,10 @@ mod tests {
         let change = db.result(&a, &s, &c, false)?;
         assert_eq!(change.len(), 1);
         assert!(change[0].outage.is_none());
-        assert_eq!(db.history(&a.name, 3600)?["total"], 3);
+        assert_eq!(
+            serde_json::to_value(db.history(&a.name, 3600)?)?["total"],
+            3
+        );
         s.ts += 1;
         s.state = "down".into();
         assert!(db.result(&a, &s, &c, false)?.is_empty());
@@ -949,7 +1097,10 @@ mod tests {
         s.state = "up".into();
         assert_eq!(db.result(&t, &s, &c, false)?.len(), 1);
         assert_eq!(
-            db.history(&t.name, 3600)?["rows"].as_array().unwrap().len(),
+            serde_json::to_value(db.history(&t.name, 3600)?)?["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
             5
         );
         db.delete(&t.name)?;

@@ -1,6 +1,6 @@
 [package]
 name = "domain-monitor"
-version = "0.5.0"
+version = "0.5.1"
 default-run = "domain-monitor"
 edition = "2024"
 license = "MIT"
@@ -11,7 +11,7 @@ anyhow = "1"
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version="1", features=["full"] }
 serde = { version="1", features=["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 toml = "0.8"
 rusqlite = { version="0.37", features=["bundled"] }
 reqwest = { version="0.12", default-features=false, features=["rustls-tls-webpki-roots"] }
@@ -37,6 +37,7 @@ url = "2"
 
 [profile.release]
 strip = true
-opt-level = "s"
-codegen-units = 8
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
 panic = "abort"

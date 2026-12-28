@@ -25,6 +25,15 @@ pub struct Queue {
     pub due: HashMap<String, i64>,
     pub manual: HashMap<String, i64>,
 }
+impl Queue {
+    fn finish(&mut self, name: &str, due: i64) {
+        self.running.remove(name);
+        // A delete or edit can invalidate the schedule while a check runs.
+        if let Some(slot) = self.due.get_mut(name) {
+            *slot = due;
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Peer {
     pub ip: IpAddr,
@@ -263,6 +272,13 @@ pub async fn metrics(app: State) {
         }
         *app.resources.lock().unwrap() = json!({"ts":ts,"recorded":recorded,"cpu":pct,"ram":ram,"disk":disk,"uptime":start.elapsed().as_secs(),"proc":has_proc});
         if sample {
+            crate::web::prune_attempts(&mut app.failed.lock().unwrap(), ts);
+            app.sessions.lock().unwrap().retain(|_, v| v.1 > ts);
+            app.queue
+                .lock()
+                .unwrap()
+                .manual
+                .retain(|_, last| ts - *last < 15);
             app.notify()
         }
         if i % 360 == 0 {
@@ -286,16 +302,14 @@ fn daily(app: &State, c: &Settings, stamp: i64) {
         if db.flag("daily") == key {
             return;
         }
-        if let Ok(rows) = db.targets().and_then(|ts| db.summary(&ts)) {
-            for r in rows {
-                let n = r["n"].as_u64().unwrap_or(0);
-                let ok = r["good"].as_u64().unwrap_or(0);
-                body.push_str(&format!(
-                    "\n{} · {} из {} проверок успешны",
-                    r["target"]["name"].as_str().unwrap_or(""),
-                    ok,
-                    n
-                ));
+        if let Ok(targets) = db.targets() {
+            for target in targets {
+                if let Ok((n, ok)) = db.daily_counts(&target.name) {
+                    body.push_str(&format!(
+                        "\n{} · {} из {} проверок успешны",
+                        target.name, ok, n
+                    ));
+                }
             }
         }
         let _ = db.mark("daily", &key);
@@ -364,9 +378,7 @@ pub async fn scheduler(app: State) {
                 }
                 {
                     let mut q = a.queue.lock().unwrap();
-                    q.running.remove(&t.name);
-                    q.due
-                        .insert(t.name.clone(), (time + t.every(&c)).max(now() + 2));
+                    q.finish(&t.name, (time + t.every(&c)).max(now() + 2));
                 }
                 a.notify();
             });
@@ -378,6 +390,20 @@ pub async fn scheduler(app: State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completing_a_check_does_not_restore_a_deleted_schedule() {
+        let mut q = Queue::default();
+        for i in 0..1000 {
+            let name = format!("site{i}.example");
+            q.running.insert(name.clone());
+            q.finish(&name, 123);
+        }
+        assert!(q.running.is_empty() && q.due.is_empty());
+        q.due.insert("kept.example".into(), 1);
+        q.finish("kept.example", 123);
+        assert_eq!(q.due["kept.example"], 123);
+    }
     #[test]
     fn disabled_domains_are_removed_from_pending_mail() -> Result<()> {
         let mut db = Db::open(std::path::Path::new(":memory:"))?;

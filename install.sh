@@ -7,8 +7,8 @@ umask 077
 PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 repo=Demetrius98/keenetic-domain-monitor
-version=0.5.0
-archive_sha=f19864a9f49df17f68c951e08d1095474c2855dd40be46ed6c4da03a4be5991b
+version=0.5.1
+archive_sha=16b212c2417351ce544b157a014ab3b260a90f957bcb3d480242c82d3d6ac576
 base=/opt
 data=$base/var/lib/domain-monitor
 state=$base/var/lib/dm-updater
