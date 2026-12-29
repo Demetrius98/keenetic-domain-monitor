@@ -417,6 +417,24 @@ fn save_settings(a: &State, v: &Value) -> Result<()> {
             "Срок хранения уже изменён. Обновите страницу."
         );
     }
+    if action == "cancel_retention" || v.get("previous_apply_at").is_some() {
+        ensure!(
+            v["previous_apply_at"].as_i64() == Some(cfg.retention_grace.map_or(0, |g| g.apply_at)),
+            "Срок хранения уже изменён. Обновите страницу."
+        );
+    }
+    if action == "cancel_retention" {
+        ensure!(
+            cfg.retention_grace.is_some() && v["previous_days"] == cfg.days,
+            "Нет такого запланированного сокращения"
+        );
+        let mut restored = cfg.clone();
+        restored.days = cfg.active_days();
+        restored.retention_grace = None;
+        a.persist_settings(&restored)?;
+        *cfg = restored;
+        return Ok(());
+    }
     let old = cfg.clone();
     let mut c: Settings = if action == "mail" {
         let mut next = old.clone();
@@ -446,20 +464,9 @@ fn save_settings(a: &State, v: &Value) -> Result<()> {
     if v["forget"] == true && action != "schedule" {
         c.mail.password.clear();
     }
+    c.retention_grace = cfg.grace_for(c.days, now());
     c.valid()?;
-    let path = a.dir.join("config.toml");
-    let encoded = toml::to_string_pretty(&c)?;
-    if c.days < cfg.days {
-        let mut db = a.db.lock().unwrap();
-        let tx = db.begin_cleanup(c.days, now())?;
-        save_private(&path, encoded.as_bytes())?;
-        if let Err(e) = tx.commit() {
-            save_private(&path, toml::to_string_pretty(&*cfg)?.as_bytes())?;
-            return Err(e.into());
-        }
-    } else {
-        save_private(&path, encoded.as_bytes())?;
-    }
+    a.persist_settings(&c)?;
     *cfg = c;
     drop(cfg);
     if action != "mail" {
@@ -577,7 +584,7 @@ async fn call(a: State, v: Value) -> Result<Response> {
                 "Дождитесь завершения проверки или повторите через 15 секунд"
             );
         }
-        "settings" | "mail" | "schedule" => {
+        "settings" | "mail" | "schedule" | "cancel_retention" => {
             let app = a.clone();
             tokio::task::spawn_blocking(move || save_settings(&app, &v)).await??;
         }

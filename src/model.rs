@@ -226,6 +226,13 @@ impl Default for Mail {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionGrace {
+    pub previous_days: i64,
+    pub apply_at: i64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -235,6 +242,8 @@ pub struct Settings {
     pub pause: u64,
     pub parallel: usize,
     pub days: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retention_grace: Option<RetentionGrace>,
     pub failures: u32,
     pub utc: i64,
     pub local_dns: IpAddr,
@@ -251,6 +260,7 @@ impl Default for Settings {
             pause: 3,
             parallel: 5,
             days: 30,
+            retention_grace: None,
             failures: 3,
             utc: 3,
             local_dns: "192.168.1.1".parse().unwrap(),
@@ -261,6 +271,22 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn active_days(&self) -> i64 {
+        self.retention_grace.map_or(self.days, |g| g.previous_days)
+    }
+
+    // Only the server chooses the protected duration and the deadline.
+    pub fn grace_for(&self, days: i64, at: i64) -> Option<RetentionGrace> {
+        if days == self.days {
+            return self.retention_grace;
+        }
+        let previous_days = self.active_days();
+        (days < previous_days).then_some(RetentionGrace {
+            previous_days,
+            apply_at: at + 3 * 86_400,
+        })
+    }
+
     pub fn valid(&self) -> Result<()> {
         ensure!(
             (60..=86400).contains(&self.interval)
@@ -269,6 +295,9 @@ impl Settings {
                 && self.pause <= 30
                 && (1..=8).contains(&self.parallel)
                 && (1..=365).contains(&self.days)
+                && self.retention_grace.is_none_or(|g| {
+                    g.apply_at > 0 && self.days < g.previous_days && g.previous_days <= 365
+                })
                 && (1..=10).contains(&self.failures)
                 && (-12..=14).contains(&self.utc),
             "Параметры за пределами диапазона"

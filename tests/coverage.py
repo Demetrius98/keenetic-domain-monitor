@@ -44,8 +44,8 @@ def report(data):
 # instrumented function must fail the check until reviewed.
 CRITICAL = {
     "db.rs": ("result", "availability_at", "begin_cleanup"),
-    "engine.rs": ("monitor_connection", "send_batches", "mail_body", "finish"),
-    "model.rs": ("domain", "public", "active", "every", "https_state", "timing", "expires"),
+    "engine.rs": ("maintain_history", "monitor_connection", "send_batches", "mail_body", "finish"),
+    "model.rs": ("active_days", "grace_for", "domain", "public", "active", "every", "https_state", "timing", "expires"),
     "probe.rs": ("diagnose", "response", "run_with"),
     "release.rs": ("version", "verify"),
     "github.rs": ("authenticate", "verify_bytes", "check_digest"),

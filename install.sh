@@ -8,7 +8,7 @@ PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 repo=Demetrius98/keenetic-domain-monitor
 version=0.6.0
-archive_sha=5a5488488526ec3d3f442bd874bb5e8fd02bfc92b35b2556d121c960cba97167
+archive_sha=5fd97171829f159a61f1d9f6d2664333adf38bb17b9d8299a41d540887c04fba
 base=/opt
 data=$base/var/lib/domain-monitor
 state=$base/var/lib/dm-updater

@@ -110,7 +110,7 @@ async fn sse_refresh_is_suppressed_when_the_session_expires() -> Result<()> {
 }
 
 #[tokio::test]
-async fn retention_shortening_prunes_before_api_success() -> Result<()> {
+async fn retention_shortening_waits_until_deadline_then_prunes_once() -> Result<()> {
     let f = Fixture::new()?;
     let app = &f.app;
     let t = Target::from_name("history.example")?;
@@ -139,14 +139,7 @@ async fn retention_shortening_prunes_before_api_success() -> Result<()> {
             |r| r.get(0),
         )?)
     };
-    for (action, days, expected) in [
-        ("schedule", 60, 2),
-        ("schedule", 60, 2),
-        ("schedule", 7, 1),
-        ("settings", 30, 1),
-    ] {
-        let v = json!({"action":action,"settings":{"days":days}});
-        call(app.clone(), v).await?;
+    let check = |expected| -> Result<()> {
         for table in [
             "samples",
             "https_results",
@@ -154,14 +147,41 @@ async fn retention_shortening_prunes_before_api_success() -> Result<()> {
             "line",
             "events WHERE name='site'",
         ] {
-            assert_eq!(count(table)?, expected, "{table}, {days} days");
+            assert_eq!(count(table)?, expected, "{table}");
         }
-        assert_eq!(app.settings().days, days);
         assert_eq!(
             app.db.lock().unwrap().latest(&t).unwrap().timing("https"),
             Some(21)
         );
+        Ok(())
+    };
+    let before = now();
+    for days in [60, 60, 7, 7] {
+        call(
+            app.clone(),
+            json!({"action":"schedule","settings":{"days":days}}),
+        )
+        .await?;
+        assert_eq!(app.settings().days, days);
+        check(2)?;
     }
+    let grace = app.settings().retention_grace.unwrap();
+    assert_eq!(grace.previous_days, 60);
+    assert!((before + 259_200..=now() + 259_200).contains(&grace.apply_at));
+    app.maintain_history(grace.apply_at - 1, true)?;
+    check(2)?;
+    app.maintain_history(grace.apply_at, false)?;
+    check(1)?;
+    assert!(app.settings().retention_grace.is_none());
+    assert_eq!(app.settings().active_days(), 7);
+    app.maintain_history(grace.apply_at + 60, false)?;
+    call(
+        app.clone(),
+        json!({"action":"settings","settings":{"days":30}}),
+    )
+    .await?;
+    assert!(app.settings().retention_grace.is_none());
+    check(1)?;
     Ok(())
 }
 
@@ -171,7 +191,12 @@ async fn retention_never_commits_a_partial_cleanup() -> Result<()> {
         let f = Fixture::new()?;
         let app = &f.app;
         let file = app.dir.join("config.toml");
-        save_private(&file, toml::to_string_pretty(&app.settings())?.as_bytes())?;
+        call(
+            app.clone(),
+            json!({"action":"schedule","settings":{"days":1}}),
+        )
+        .await?;
+        let grace = app.settings().retention_grace.unwrap();
         let original = std::fs::read(&file)?;
         {
             let db = app.db.lock().unwrap();
@@ -193,9 +218,12 @@ async fn retention_never_commits_a_partial_cleanup() -> Result<()> {
                 )?,
             }
         }
-        let v = json!({"action":"schedule","settings":{"days":1}});
-        assert!(call(app.clone(), v).await.is_err(), "{fault}");
-        assert_eq!(app.settings().days, 30);
+        assert!(
+            app.maintain_history(grace.apply_at, false).is_err(),
+            "{fault}"
+        );
+        assert_eq!(app.settings().active_days(), 30);
+        assert_eq!(app.settings().retention_grace, Some(grace));
         assert_eq!(std::fs::read(&file)?, original);
         let db = app.db.lock().unwrap();
         assert_eq!(db.events()?.len(), 1);
@@ -204,5 +232,38 @@ async fn retention_never_commits_a_partial_cleanup() -> Result<()> {
             1
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retention_cancellation_preserves_history_and_rejects_stale_requests() -> Result<()> {
+    let f = Fixture::new()?;
+    let app = &f.app;
+    let stamp = now();
+    {
+        let db = app.db.lock().unwrap();
+        for age in [12, 40] {
+            db.0.execute(
+                "INSERT INTO events VALUES(?,'test','saved')",
+                [stamp - age * 86400],
+            )?;
+        }
+    }
+    call(
+        app.clone(),
+        json!({"action":"schedule","settings":{"days":7}}),
+    )
+    .await?;
+    let deadline = app.settings().retention_grace.unwrap().apply_at;
+    app.maintain_history(deadline - 1, true)?;
+    assert_eq!(app.db.lock().unwrap().events()?.len(), 1);
+    let cancel =
+        json!({"action":"cancel_retention","previous_days":7,"previous_apply_at":deadline});
+    call(app.clone(), cancel.clone()).await?;
+    assert!(call(app.clone(), cancel).await.is_err());
+    app.maintain_history(deadline, true)?;
+    assert_eq!(app.settings().days, 30);
+    assert!(app.settings().retention_grace.is_none());
+    assert_eq!(app.db.lock().unwrap().events()?.len(), 1);
     Ok(())
 }

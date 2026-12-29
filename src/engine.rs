@@ -64,6 +64,37 @@ impl App {
     pub fn settings(&self) -> Settings {
         self.cfg.lock().unwrap().clone()
     }
+    pub fn persist_settings(&self, settings: &Settings) -> Result<()> {
+        save_private(
+            &self.dir.join("config.toml"),
+            toml::to_string_pretty(settings)?.as_bytes(),
+        )
+    }
+
+    pub fn maintain_history(&self, at: i64, hourly: bool) -> Result<()> {
+        // Serialize cancellation and cleanup, including at the deadline.
+        let mut cfg = self.cfg.lock().unwrap();
+        let due = cfg.retention_grace.is_some_and(|g| at >= g.apply_at);
+        if !due {
+            if hourly {
+                self.db.lock().unwrap().clean(cfg.active_days(), at)?;
+            }
+            return Ok(());
+        }
+        let mut db = self.db.lock().unwrap();
+        let tx = db.begin_cleanup(cfg.days, at)?;
+        let mut applied = cfg.clone();
+        applied.retention_grace = None;
+        self.persist_settings(&applied)?;
+        if let Err(e) = tx.commit() {
+            self.persist_settings(&cfg)?;
+            return Err(e.into());
+        }
+        *cfg = applied;
+        self.notify();
+        Ok(())
+    }
+
     pub fn notify(&self) {
         let _ = self.changes.send(());
     }
@@ -299,13 +330,11 @@ pub async fn metrics(app: State) {
                 .retain(|_, last| ts - *last < 15);
             app.notify()
         }
-        if i % 360 == 0 {
-            // Match the settings writer's lock order so an older duration
-            // cannot run after the user has increased the retention period.
-            let cfg = app.cfg.lock().unwrap();
-            if let Err(e) = app.db.lock().unwrap().clean(cfg.days) {
-                app.error(e)
-            }
+        // Check deadlines at startup and once a minute. Full maintenance stays hourly.
+        if i % 6 == 0
+            && let Err(e) = app.maintain_history(ts, i % 360 == 0)
+        {
+            app.error(e)
         }
         i += 1;
         tokio::time::sleep(Duration::from_secs(10)).await;

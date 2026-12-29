@@ -774,8 +774,8 @@ impl Db {
             ts: end,
         })
     }
-    pub fn clean(&mut self, days: i64) -> Result<()> {
-        self.begin_cleanup(days, now())?.commit()?;
+    pub fn clean(&mut self, days: i64, at: i64) -> Result<()> {
+        self.begin_cleanup(days, at)?.commit()?;
         Ok(())
     }
 
@@ -916,7 +916,7 @@ mod tests {
         db.record_usage(end - 120, None, None, 90)?;
         db.record_usage(end - 60, Some(2.), Some(12), 100)?;
         db.record_usage(end, Some(4.), Some(24), 110)?;
-        db.clean(365)?;
+        db.clean(365, end)?;
         let stats = serde_json::to_value(db.usage(3600)?)?;
         assert_eq!(stats["samples"], 3);
         assert_eq!(stats["avg"], json!([3., 18., 100.]));
@@ -993,7 +993,7 @@ mod tests {
             db.0.execute("INSERT INTO events VALUES(?, 'test', 'ok')", [ts])?;
             db.0.execute("INSERT INTO line VALUES(?, 'up',1,2)", [ts])?;
         }
-        db.clean(365)?;
+        db.clean(365, end)?;
         let yearly = serde_json::to_value(db.charts(&t.name, YEAR)?)?;
         assert!(yearly["rows"].as_array().unwrap().len() <= 1461);
         assert_eq!(yearly["counts"], json!([105120, 0, 0, 0]));

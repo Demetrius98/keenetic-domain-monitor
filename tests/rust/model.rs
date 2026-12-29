@@ -106,3 +106,32 @@ fn retention_defaults_and_limits() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retention_grace_resets_only_for_a_different_shorter_target() -> Result<()> {
+    let mut cfg = Settings::default();
+    let start = 1_800_000_000;
+    cfg.retention_grace = cfg.grace_for(7, start);
+    cfg.days = 7;
+    cfg.valid()?;
+    let saved: Settings = toml::from_str(&toml::to_string(&cfg)?)?;
+    assert_eq!(saved.retention_grace, cfg.retention_grace);
+    assert_eq!(saved.active_days(), 30);
+    assert_eq!(saved.grace_for(7, start + 123), saved.retention_grace);
+    for days in [1, 14, 29] {
+        let next = saved.grace_for(days, start + 123).unwrap();
+        assert_eq!(next.previous_days, 30);
+        assert_eq!(next.apply_at, start + 123 + 259_200);
+    }
+    for days in [30, 31, 365] {
+        assert_eq!(saved.grace_for(days, start + 456), None);
+    }
+    for (previous_days, apply_at) in [(30, 0), (366, start), (7, start), (6, start)] {
+        cfg.retention_grace = Some(RetentionGrace {
+            previous_days,
+            apply_at,
+        });
+        assert!(cfg.valid().is_err());
+    }
+    Ok(())
+}

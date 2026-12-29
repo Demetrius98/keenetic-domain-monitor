@@ -279,14 +279,59 @@ with tempfile.TemporaryDirectory() as d:
         request("schedule",400,previous_days=30,settings=dict(current,days=1))
         assert len(request("line",period=31536000)) == 1
         assert request("metrics",period=31536000)["samples"] >= 1
+        # Only the server may set a deadline. A forged deadline must not skip the grace period.
+        start = int(time.time())
         request("schedule",previous_days=365,settings=dict(current,days=30))
+        assert len(request("line",period=31536000)) == 1
+        short = request("status")["settings"]
+        grace = short["retention_grace"]
+        assert short["days"] == 30 and grace["previous_days"] == 365
+        assert start + 259200 <= grace["apply_at"] <= int(time.time()) + 259200
+        request("schedule", settings=dict(short, interval=720,
+                retention_grace={"previous_days":31, "apply_at":1}))
+        request("schedule", settings={k:v for k,v in short.items() if k not in ("days","retention_grace")})
+        assert request("status")["settings"]["retention_grace"] == grace
+
+        def start_server():
+            process = subprocess.Popen([binary,"serve"], env=env)
+            for _ in range(150):
+                try:
+                    with socket.create_connection(("127.0.0.1",port),0.2): break
+                except OSError: time.sleep(0.02)
+            return process
+
+        svc.terminate()
+        svc.wait(timeout=5)
+        svc = start_server()
+        request("login",username="test.name",password=password)
+        assert request("status")["settings"]["retention_grace"] == grace
+        assert len(request("line",period=31536000)) == 1
+        request("cancel_retention",400,previous_days=30,previous_apply_at=1)
+        request("cancel_retention",previous_days=30,previous_apply_at=grace["apply_at"])
+        restored = request("status")["settings"]
+        assert restored["days"] == 365 and "retention_grace" not in restored
+        assert len(request("line",period=31536000)) == 1
+
+        # Simulate booting after the deadline, without changing the system clock.
+        request("schedule", previous_days=365, settings=dict(current, days=30))
+        deadline = request("status")["settings"]["retention_grace"]["apply_at"]
+        svc.terminate()
+        svc.wait(timeout=5)
+        text = config_file.read_text()
+        assert f"apply_at = {deadline}" in text
+        config_file.write_text(text.replace(f"apply_at = {deadline}", "apply_at = 1"))
+        svc = start_server()
+        request("login",username="test.name",password=password)
+        for _ in range(100):
+            if "retention_grace" not in request("status")["settings"]: break
+            time.sleep(0.02)
         assert request("line",period=31536000) == []
         assert request("status")["settings"]["days"] == 30
-        assert "days = 30" in config_file.read_text()
+        assert "retention_grace" not in config_file.read_text()
         with sqlite3.connect(str(Path(d)/"monitor.db")) as db:
             assert db.execute("SELECT COUNT(*) FROM app_usage WHERE ts=?", (ts,)).fetchone()[0] == 0
         db.close()
-        print("Retention default, persisted 365 days, rejected edits and immediate cleanup OK")
+        print("Retention default, 72-hour grace, restart, cancellation and delayed cleanup OK")
         request("check", name="example.org")
         request("check", 400, name="example.org")
         assert "example.org" in request("status")["queued"]

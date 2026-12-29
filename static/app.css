@@ -222,3 +222,5 @@ select[data-group-picker] option:last-child{color:var(--accent);font-weight:bold
 #pref-updates button{white-space:normal}
 @media(max-width:850px){.version-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.version-grid strong{font-size:15px}}
 @media(max-width:560px){#preferences{display:grid;grid-template-columns:1fr 1fr}.updateRecord{display:grid;gap:2px}.updaterActions button{width:100%}#pref-updates .spread{align-items:flex-start;flex-wrap:wrap}#updateDirty:empty{display:none}}
+
+#retentionNotice:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;line-height:1.6}

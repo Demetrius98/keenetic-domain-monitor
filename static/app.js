@@ -14,6 +14,7 @@ const number=(n,l,v,min,max)=>field(n,l,v,'number',`required min="${min}" max="$
 const toggle=(n,l,v)=>`<label class="toggle"><input type="checkbox" name="${n}" ${v?'checked':''}>${l}</label>`;
 const timefield=x=>('0'+Math.floor(x/60)).slice(-2)+':'+('0'+x%60).slice(-2);
 const minutes=v=>+v.split(':')[0]*60+ +v.split(':')[1];
+const activeDays=c=>c?.retention_grace?.previous_days??c?.days;
 const current=n=>data.sites.find(r=>r.target.name===n);
 let data,view='sites',stream,chart,active='',selPeriod=86400,pulse,updating=false,editing=false,timer,refreshTimer;
 const setTheme=v=>{document.documentElement.classList.toggle('dark',v==='dark');$('theme').textContent=v==='dark'?'☀':'☾';localStorage.setItem('dmtheme',v)};
@@ -31,9 +32,9 @@ try{const r=await fetch('/login',{method:'POST',headers:{'content-type':'applica
 async function refresh(){
  if(updating)return;updating=true;
  try{
- const previousDays=data?.settings?.days;
+ const previousDays=activeDays(data?.settings);
  data=await call('status');
- if(data.settings.days<previousDays){clearPlots();line=[];lineStamp=0;eventBack=[];eventPage=null}
+ if(activeDays(data.settings)<previousDays){clearPlots();line=[];lineStamp=0;eventBack=[];eventPage=null}
  auth(true);if(!stream){
  if(location.hash==='#metrics')view='metrics';
  if(location.hash==='#updates'){view='options';pref='updates'}
@@ -56,9 +57,9 @@ function render(){
  for(const v of ['sites','events','metrics','options'])$(v).hidden=v!==view;
  $$('#tabs button').forEach(b=>b.classList.toggle('selected',b.dataset.v===view));
  const {internet:net,resources:m,sites,ts,settings:c}=data;
- $('foot').textContent=`Хранение до ${c.days} дн. · Время работы ${duration(m.uptime||0)}`;
+ $('foot').textContent=`Хранение до ${activeDays(c)} дн.${c.retention_grace?' · Запланировано сокращение до '+c.days+' дн.':''} · Время работы ${duration(m.uptime||0)}`;
  if(view==='metrics'){showUsage();return}
- if(view==='options'){if(!editing){settings();editing=true}else if(pref==='updates')showUpdates();return}
+ if(view==='options'){if(!editing){settings();editing=true}else if(pref==='updates')showUpdates();syncRetention(c);return}
  if(view==='events'){showEvents();return}
  $('sync').textContent=`${data.preview?'Локальная проверка':'Keenetic · Entware'}   /   ${clock(ts)}`;
  $('period').textContent='Интервал · '+duration(c.interval);
@@ -545,6 +546,21 @@ async function upgradeTask(action,version){
   message(action==='upgrade_check'?'Проверка GitHub завершена':'Задание принято. Дождитесь перезапуска монитора.');
  }finally{delete f.dataset.task;await refresh();showUpdates()}
 }
+function syncRetention(c){
+ const input=$('pref-general').elements.days,box=$('retentionNotice'),grace=c.retention_grace;
+ const deadline=grace?.apply_at||0;
+ if(input.value===input.defaultValue){
+  input.value=input.defaultValue=String(c.days);
+  input.dataset.applyAt=deadline;
+ }
+ const key=c.days+':'+deadline;
+ if(box.dataset.key===key)return;
+ box.dataset.key=key;box.hidden=!grace;
+ if(!grace){box.replaceChildren();return}
+ const date=new Date(deadline*1000).toLocaleString('ru-RU',{timeZoneName:'short'});
+ box.innerHTML='<div><strong>Сейчас храним историю за '+grace.previous_days+' дн.</strong><br>С '+e(date)+' записи старше '+c.days+' дн. будут удалены.</div>'+
+  btn('cancel-retention','Отменить сокращение',deadline);
+}
 function settings(){
  const c=data.settings,m=c.mail;
  mailDirty=false;
@@ -555,7 +571,8 @@ function settings(){
  <div class="card box"><h2>Хранение данных</h2>
  <p>Общий срок для проверок доменов, HTTPS и TTFB, доступности интернета, событий и метрик приложения.</p>
  <div class="grid three">${number('days','Срок хранения, дней',c.days,1,365)}</div>
- <small>От 1 до 365 дней. По умолчанию 30 дней. При сокращении срока старые записи удаляются сразу после подтверждения. Домены и настройки сохраняются.</small></div>
+ <small>От 1 до 365 дней. По умолчанию 30 дней. При сокращении срока у вас будет 3 дня (72 часа) на отмену. Домены и настройки сохранятся.</small>
+ <div id="retentionNotice" class="warnbox" role="status" hidden></div></div>
  <div class="card box"><h2>DNS и интернет</h2><p>Основной DNS — ${e(c.local_dns)}. Каждую минуту проверяется соединение TCP 443 с 1.1.1.1 и 8.8.8.8.</p><div class="grid">
  ${field('provider','DNS провайдера · IP',c.provider||'')}${toggle('compare','Сравнивать с провайдером, Cloudflare и Google',c.compare)}</div>
  <small>При сравнении внешние DNS получают имена из списка. Ответы разных сетей доставки контента могут различаться.</small></div>
@@ -683,8 +700,10 @@ document.addEventListener('submit',async ev=>{
  for(const k of ['interval','timeout','parallel','retries','pause','days','utc','failures'])c[k]=+p.get(k);
  c.compare=p.has('compare');c.provider=p.get('provider').trim()||null;
  const previous_days=Number(f.elements.days.defaultValue);
- if(c.days<previous_days&&!confirm('Сократить срок хранения с '+previous_days+' до '+c.days+' дн.? Все замеры и события старше '+c.days+' дн. будут сразу удалены без возможности восстановления.'))return;
- await call('schedule',{settings:c,previous_days});editing=false;
+ const previous_apply_at=Number(f.elements.days.dataset.applyAt);
+ const active=activeDays(data.settings);
+ if(c.days!==previous_days&&c.days<active&&!confirm('Сократить срок хранения с '+active+' до '+c.days+' дн.? Через 3 дня (72 часа) замеры и события старше '+c.days+' дн. будут удалены без возможности восстановления. До этого можно отменить сокращение.'))return;
+ await call('schedule',{settings:c,previous_days,previous_apply_at});editing=false;
  }else if(f.id==='pref-mail'){
  const m={};
  for(const k of ['host','from','to','login','sender_name'])m[k]=p.get(k).trim();
@@ -716,6 +735,14 @@ document.addEventListener('click',async ev=>{
  case 'expand-https':toggleWeb(v,'https');break;
  case 'expand-ttfb':toggleWeb(v,'ttfb');break;
  case 'close-web':{const p=chartRows.get(v);if(p)removePlots(p);chartRows.delete(v);table();break}
+ case 'cancel-retention':{
+  b.disabled=true;
+  try{
+   await call('cancel_retention',{previous_days:data.settings.days,previous_apply_at:Number(v)});
+   await refresh();message('Сокращение срока отменено');
+  }finally{b.disabled=false}
+  break;
+ }
  case 'exit':await call('logout');auth(false);break;
  case 'view':if(v!==view){
   if(v==='metrics'||location.hash==='#metrics'||location.hash==='#updates')history.replaceState(null,'',location.pathname+location.search+(v==='metrics'?'#metrics':''));
