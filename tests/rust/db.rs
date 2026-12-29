@@ -150,3 +150,52 @@ fn write_failures_leave_no_partial_incident() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retention_keeps_exact_boundary_and_clears_only_expired_snapshots() -> Result<()> {
+    let mut db = Db::open(Path::new(":memory:"))?;
+    let paused = Target {
+        enabled: false,
+        group: "Saved".into(),
+        ..Target::from_name("paused.example")?
+    };
+    let active = Target::from_name("active.example")?;
+    db.add(vec![paused.clone(), active.clone()])?;
+    db.set_outage_mail(&paused.name, false)?;
+    let stamp = now();
+    let cutoff = stamp - 30 * 86_400;
+    for (target, ts) in [
+        (&paused, cutoff - 1),
+        (&active, cutoff),
+        (&active, cutoff + 1),
+    ] {
+        let mut s = Sample {
+            ts,
+            state: "up".into(),
+            ..Default::default()
+        };
+        s.tests.insert("https4".into(), Test::new("ok", 5, "ok"));
+        db.result(target, &s, &Settings::default(), false)?;
+        db.record_usage(ts, Some(1.), Some(100), 101)?;
+        db.0.execute("INSERT INTO line VALUES(?,'up',1,1)", [ts])?;
+        db.0.execute("INSERT INTO events VALUES(?,'test','event')", [ts])?;
+    }
+    assert!(db.begin_cleanup(0, stamp).is_err());
+    assert!(db.begin_cleanup(366, stamp).is_err());
+    for _ in 0..2 {
+        db.begin_cleanup(30, stamp)?.commit()?;
+        for table in ["samples", "events", "https_results", "app_usage", "line"] {
+            let range: (i64, i64) =
+                db.0.query_row(&format!("SELECT min(ts),max(ts) FROM {table}"), [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            assert_eq!(range, (cutoff, cutoff + 1), "{table}");
+        }
+        assert!(db.latest(&paused).is_none());
+        assert_eq!(db.latest(&active).unwrap().ts, cutoff + 1);
+        assert_eq!(db.groups()?, ["Saved"]);
+        assert!(!db.outage_enabled(&paused.name)?);
+        assert!(db.targets()?.contains(&paused));
+    }
+    Ok(())
+}

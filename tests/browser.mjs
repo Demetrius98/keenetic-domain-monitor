@@ -48,12 +48,42 @@ try {
   assert.equal(await page.locator('#netRate').innerText(), '75 %');
   await page.click('#usagePeriods [data-v="31536000"]');
   await page.waitForFunction(() => document.getElementById('netTotal').textContent === '4');
+  await tab('options').click();
+  const days = page.locator('#pref-general [name=days]');
+  const save = page.locator('#pref-general button.primary');
+  const events = page.locator('#eventList');
+  assert.equal(await days.inputValue(), '30');
+  assert.equal(await days.getAttribute('min'), '1');
+  assert.equal(await days.getAttribute('max'), '365');
+  await days.fill('7');
+  let question = '';
+  page.once('dialog', async dialog => {
+    question = dialog.message();
+    await dialog.dismiss();
+  });
+  await save.click();
+  assert.match(question, /с 30 до 7 дн.*без возможности восстановления/);
+  await page.reload();
+  await tab('events').click();
+  assert.match(await events.innerText(), /old-event/);
+  await tab('options').click();
+  assert.equal(await days.inputValue(), '30');
+  await days.fill('7');
+  page.once('dialog', dialog => dialog.accept());
+  await save.click();
+  await page.waitForFunction(() => document.getElementById('foot').textContent.includes('7 дн.'));
+  await tab('events').click();
+  assert.doesNotMatch(await events.innerText(), /old-event/);
+  assert.match(await events.innerText(), /recent-event/);
+  await page.reload();
+  await tab('options').click();
+  assert.equal(await days.inputValue(), '7');
   await tab('sites').click();
   await page.click('#exit');
   await page.waitForSelector('#login');
   assert.equal(await page.locator('#rows tr').count(), 0);
   assert.deepEqual(errors, []);
-  console.log('Browser: login, HTTPS/TTFB charts, persisted preference, metrics and logout OK');
+  console.log('Browser: login, HTTPS/TTFB charts, persisted preference, metrics, retention cancellation, cleanup and logout OK');
 } finally {
   await browser.close();
 }

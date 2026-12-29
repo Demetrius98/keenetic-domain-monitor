@@ -43,7 +43,7 @@ def report(data):
 # Named decisions, never hand-maintained line ranges. A rename or missing
 # instrumented function must fail the check until reviewed.
 CRITICAL = {
-    "db.rs": ("result", "availability_at"),
+    "db.rs": ("result", "availability_at", "begin_cleanup"),
     "engine.rs": ("monitor_connection", "send_batches", "mail_body", "finish"),
     "model.rs": ("domain", "public", "active", "every", "https_state", "timing", "expires"),
     "probe.rs": ("diagnose", "response", "run_with"),

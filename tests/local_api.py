@@ -45,10 +45,8 @@ with tempfile.TemporaryDirectory() as d:
         for row in [(ts-300,"down",None), (ts-180,"up",20), (ts,"partial",40)]:
             conn.execute("INSERT INTO samples(name,ts,state,ttfb) VALUES (?,?,?,?)",(t["name"],*row))
     conn.close()
-    # Emulate the existing on-router config and password-only file.
     config_file = Path(d)/"config.toml"
-    assert "days = 365" in config_file.read_text()
-    config_file.write_text(config_file.read_text().replace("days = 365","days = 30"))
+    assert "days = 30" in config_file.read_text()
     svc = subprocess.Popen([binary, "serve"], env=env)
     try:
         for _ in range(100):
@@ -116,7 +114,7 @@ with tempfile.TemporaryDirectory() as d:
         h.request("GET","/health")
         assert h.getresponse().read().decode()==initial["current"]
         h.close()
-        assert request("status")["settings"]["days"] == 365
+        assert request("status")["settings"]["days"] == 30
         assert request("status")["groups"]==["Перенос"]
         chart=request("charts",name="legacy.example.org",period=3600)
         assert chart["counts"]==[2,1,0,0] and chart["avg"]==30 and chart["peak"]==40
@@ -267,6 +265,28 @@ with tempfile.TemporaryDirectory() as d:
         assert request("status")["settings"]["days"]==365
         assert request("status")["settings"]["interval"]==600
         print("Legacy migration, credentials, session invalidation, restart and email settings OK")
+        # A stale tab, omitted field or rejected setting cannot silently erase history.
+        current = request("status")["settings"]
+        with sqlite3.connect(str(Path(d)/"monitor.db")) as db:
+            ts = int(time.time()) - 45 * 86400
+            db.execute("INSERT INTO line VALUES(?,'up',1,2)", (ts,))
+            db.execute("INSERT INTO app_usage VALUES(?,1,2,3)", (ts,))
+        db.close()
+        request("schedule", settings={k:v for k,v in current.items() if k!="days"})
+        assert request("status")["settings"]["days"] == 365
+        for days in [0, -1, 366, 1.5, None]:
+            request("schedule", 400, settings=dict(current, days=days))
+        request("schedule",400,previous_days=30,settings=dict(current,days=1))
+        assert len(request("line",period=31536000)) == 1
+        assert request("metrics",period=31536000)["samples"] >= 1
+        request("schedule",previous_days=365,settings=dict(current,days=30))
+        assert request("line",period=31536000) == []
+        assert request("status")["settings"]["days"] == 30
+        assert "days = 30" in config_file.read_text()
+        with sqlite3.connect(str(Path(d)/"monitor.db")) as db:
+            assert db.execute("SELECT COUNT(*) FROM app_usage WHERE ts=?", (ts,)).fetchone()[0] == 0
+        db.close()
+        print("Retention default, persisted 365 days, rejected edits and immediate cleanup OK")
         request("check", name="example.org")
         request("check", 400, name="example.org")
         assert "example.org" in request("status")["queued"]

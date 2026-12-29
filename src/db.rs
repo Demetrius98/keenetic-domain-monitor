@@ -774,13 +774,27 @@ impl Db {
             ts: end,
         })
     }
-    pub fn clean(&self, days: i64) -> Result<()> {
-        let z = now() - days * 86400;
-        for table in ["samples", "events", "line", "app_usage"] {
-            self.0
-                .execute(&format!("DELETE FROM {table} WHERE ts<?"), [z])?;
-        }
+    pub fn clean(&mut self, days: i64) -> Result<()> {
+        self.begin_cleanup(days, now())?.commit()?;
         Ok(())
+    }
+
+    // Keep the transaction open until the caller has persisted the new settings.
+    pub fn begin_cleanup(&mut self, days: i64, at: i64) -> Result<rusqlite::Transaction<'_>> {
+        ensure!((1..=365).contains(&days), "Срок хранения от 1 до 365 дней");
+        let cutoff = at - days * 86_400;
+        let tx = self.0.transaction()?;
+        // Foreign keys remove the corresponding HTTPS results with their samples.
+        for table in ["samples", "events", "line", "app_usage"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE ts < ?"), [cutoff])?;
+        }
+        // A paused domain can retain an expired result in the dashboard snapshot.
+        tx.execute(
+            "UPDATE sites SET last = NULL WHERE last IS NOT NULL AND
+             CASE WHEN json_valid(last) THEN json_extract(last, '$.ts') END < ?",
+            [cutoff],
+        )?;
+        Ok(tx)
     }
 }
 #[cfg(test)]
@@ -896,7 +910,7 @@ mod tests {
 
     #[test]
     fn usage_stats_and_retention() -> Result<()> {
-        let db = Db::open(Path::new(":memory:"))?;
+        let mut db = Db::open(Path::new(":memory:"))?;
         let end = now() - 2;
         db.record_usage(end - YEAR - 86400, Some(100.), Some(200), 500)?;
         db.record_usage(end - 120, None, None, 90)?;

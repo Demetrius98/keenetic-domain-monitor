@@ -108,3 +108,101 @@ async fn sse_refresh_is_suppressed_when_the_session_expires() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn retention_shortening_prunes_before_api_success() -> Result<()> {
+    let f = Fixture::new()?;
+    let app = &f.app;
+    let t = Target::from_name("history.example")?;
+    {
+        let mut db = app.db.lock().unwrap();
+        db.add(vec![t.clone()])?;
+        for ts in [now() - 10 * 86400, now() - 60] {
+            let mut sample = Sample {
+                ts,
+                state: "up".into(),
+                ..Default::default()
+            };
+            sample
+                .tests
+                .insert("https4".into(), Test::new("ok", 21, "OK"));
+            db.result(&t, &sample, &Settings::default(), false)?;
+            db.record_usage(ts, Some(1.), Some(100), 200)?;
+            db.0.execute("INSERT INTO line VALUES(?,'up',1,2)", [ts])?;
+            db.0.execute("INSERT INTO events VALUES(?,'site','test')", [ts])?;
+        }
+    }
+    let count = |table: &str| -> Result<i64> {
+        Ok(app.db.lock().unwrap().0.query_row(
+            &format!("SELECT COUNT(*) FROM {table}"),
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    for (action, days, expected) in [
+        ("schedule", 60, 2),
+        ("schedule", 60, 2),
+        ("schedule", 7, 1),
+        ("settings", 30, 1),
+    ] {
+        let v = json!({"action":action,"settings":{"days":days}});
+        call(app.clone(), v).await?;
+        for table in [
+            "samples",
+            "https_results",
+            "app_usage",
+            "line",
+            "events WHERE name='site'",
+        ] {
+            assert_eq!(count(table)?, expected, "{table}, {days} days");
+        }
+        assert_eq!(app.settings().days, days);
+        assert_eq!(
+            app.db.lock().unwrap().latest(&t).unwrap().timing("https"),
+            Some(21)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retention_never_commits_a_partial_cleanup() -> Result<()> {
+    for fault in ["config", "delete", "commit"] {
+        let f = Fixture::new()?;
+        let app = &f.app;
+        let file = app.dir.join("config.toml");
+        save_private(&file, toml::to_string_pretty(&app.settings())?.as_bytes())?;
+        let original = std::fs::read(&file)?;
+        {
+            let db = app.db.lock().unwrap();
+            db.0.execute_batch(
+                "INSERT INTO events VALUES(1,'test','saved');
+                INSERT INTO line VALUES(1,'up',1,2);",
+            )?;
+            match fault {
+                "config" => std::fs::create_dir(app.dir.join("config.new"))?,
+                "delete" => db.0.execute_batch(
+                    "CREATE TRIGGER deny_cleanup BEFORE DELETE ON line
+                    BEGIN SELECT RAISE(ABORT,'rollback'); END;",
+                )?,
+                _ => db.0.execute_batch(
+                    "CREATE TABLE deferred_check(name TEXT REFERENCES sites(name)
+                    DEFERRABLE INITIALLY DEFERRED);
+                    CREATE TRIGGER fail_commit AFTER DELETE ON line
+                    BEGIN INSERT INTO deferred_check VALUES('missing.example'); END;",
+                )?,
+            }
+        }
+        let v = json!({"action":"schedule","settings":{"days":1}});
+        assert!(call(app.clone(), v).await.is_err(), "{fault}");
+        assert_eq!(app.settings().days, 30);
+        assert_eq!(std::fs::read(&file)?, original);
+        let db = app.db.lock().unwrap();
+        assert_eq!(db.events()?.len(), 1);
+        assert_eq!(
+            db.0.query_row("SELECT COUNT(*) FROM line", [], |r| r.get::<_, u32>(0))?,
+            1
+        );
+    }
+    Ok(())
+}

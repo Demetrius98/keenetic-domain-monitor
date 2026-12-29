@@ -47,6 +47,9 @@ def exercise(binary, d, rounds, leaks):
     password = secrets.token_hex(16)
     subprocess.run([binary, "init", "example.org"], input=password+"\n",
                    env=env, text=True, check=True, stdout=subprocess.DEVNULL)
+    # The stress dataset spans more than 41 days. Keep the full baseline.
+    config = Path(d) / "config.toml"
+    config.write_text(config.read_text().replace("days = 30", "days = 365"))
     seed(Path(d) / "monitor.db", int(time.time()) - 120)
     svc = subprocess.Popen([binary, "serve"], env=env)
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=15)

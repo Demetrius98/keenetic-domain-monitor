@@ -16,6 +16,8 @@ binary = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")) / "debug/doma
 def seed(path):
     stamp = int(time.time()) - 300
     with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO events VALUES(?, 'site.example', 'old-event')", (stamp - 10 * 86400,))
+        db.execute("INSERT INTO events VALUES(?, 'site.example', 'recent-event')", (stamp,))
         for i, state in enumerate(["up", "down", "partial", "up"]):
             ts = stamp + i * 60
             db.execute("INSERT INTO line VALUES(?,?,1,2)", (ts, state))

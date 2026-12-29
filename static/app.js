@@ -30,7 +30,11 @@ $('login').onsubmit=async ev=>{ev.preventDefault();const form=ev.target;const b=
 try{const r=await fetch('/login',{method:'POST',headers:{'content-type':'application/json','X-Monitor':'1'},body:JSON.stringify({username:form.elements.username.value.trim(),password:form.elements.password.value})});form.password.value='';if(!r.ok)throw Error(r.status===429?'Подождите пять минут перед повторным входом':'Проверьте логин и пароль монитора');$('loginError').textContent='';await refresh()}catch(x){$('loginError').textContent=x.message}finally{b.disabled=false}};
 async function refresh(){
  if(updating)return;updating=true;
- try{data=await call('status');auth(true);if(!stream){
+ try{
+ const previousDays=data?.settings?.days;
+ data=await call('status');
+ if(data.settings.days<previousDays){clearPlots();line=[];lineStamp=0;eventBack=[];eventPage=null}
+ auth(true);if(!stream){
  if(location.hash==='#metrics')view='metrics';
  if(location.hash==='#updates'){view='options';pref='updates'}
  stream=new EventSource('/updates');stream.onmessage=()=>{clearTimeout(refreshTimer);refreshTimer=setTimeout(refresh,350)};
@@ -546,8 +550,12 @@ function settings(){
  mailDirty=false;
  $('config').innerHTML=`<form id="pref-general">
  <div class="card box"><h2>Расписание</h2><p>Общие параметры для всех доменов. Свой интервал можно задать в меню строки.</p>
- <div class="grid three">${[['interval','Интервал, сек.',60,86400],['timeout','Тайм-аут этапа, сек.',1,15],['parallel','Доменов одновременно',1,8],['retries','Повторных попыток',0,3],['pause','Пауза между ними, сек.',0,30],['failures','Сбоев до уведомления',1,10],['days','История, дней',1,365],['utc','Часовой пояс UTC',-12,14]].map(([k,l,min,max])=>number(k,l,c[k],min,max)).join('')}</div>
- <small>До 365 дней для проверок доменов, интернета и журнала событий. Время событий показано в часовом поясе браузера.</small></div>
+ <div class="grid three">${[['interval','Интервал, сек.',60,86400],['timeout','Тайм-аут этапа, сек.',1,15],['parallel','Доменов одновременно',1,8],['retries','Повторных попыток',0,3],['pause','Пауза между ними, сек.',0,30],['failures','Сбоев до уведомления',1,10],['utc','Часовой пояс UTC',-12,14]].map(([k,l,min,max])=>number(k,l,c[k],min,max)).join('')}</div>
+ <small>Время событий показано в часовом поясе браузера.</small></div>
+ <div class="card box"><h2>Хранение данных</h2>
+ <p>Общий срок для проверок доменов, HTTPS и TTFB, доступности интернета, событий и метрик приложения.</p>
+ <div class="grid three">${number('days','Срок хранения, дней',c.days,1,365)}</div>
+ <small>От 1 до 365 дней. По умолчанию 30 дней. При сокращении срока старые записи удаляются сразу после подтверждения. Домены и настройки сохраняются.</small></div>
  <div class="card box"><h2>DNS и интернет</h2><p>Основной DNS — ${e(c.local_dns)}. Каждую минуту проверяется соединение TCP 443 с 1.1.1.1 и 8.8.8.8.</p><div class="grid">
  ${field('provider','DNS провайдера · IP',c.provider||'')}${toggle('compare','Сравнивать с провайдером, Cloudflare и Google',c.compare)}</div>
  <small>При сравнении внешние DNS получают имена из списка. Ответы разных сетей доставки контента могут различаться.</small></div>
@@ -674,8 +682,9 @@ document.addEventListener('submit',async ev=>{
  const c=structuredClone(data.settings);
  for(const k of ['interval','timeout','parallel','retries','pause','days','utc','failures'])c[k]=+p.get(k);
  c.compare=p.has('compare');c.provider=p.get('provider').trim()||null;
- if(c.days<data.settings.days&&!confirm('При следующей очистке записи старше '+c.days+' дн. будут удалены. Сократить срок хранения?'))return;
- await call('schedule',{settings:c});editing=false;
+ const previous_days=Number(f.elements.days.defaultValue);
+ if(c.days<previous_days&&!confirm('Сократить срок хранения с '+previous_days+' до '+c.days+' дн.? Все замеры и события старше '+c.days+' дн. будут сразу удалены без возможности восстановления.'))return;
+ await call('schedule',{settings:c,previous_days});editing=false;
  }else if(f.id==='pref-mail'){
  const m={};
  for(const k of ['host','from','to','login','sender_name'])m[k]=p.get(k).trim();

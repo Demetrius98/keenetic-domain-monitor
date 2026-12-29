@@ -47,6 +47,7 @@ DM_TEST_BROWSER=chromium npm run test:ui
 | --- | --- | --- |
 | [Домены и DNS](../openspec/specs/domain-checks/spec.md) | Ответы UDP и TCP, другой идентификатор или вопрос, сбой HTTPS, частичная доступность и HTTP/3 | [dns.rs](../src/dns.rs) · [probe.rs](../src/probe.rs) |
 | [Память и история](../openspec/specs/monitor-resources/spec.md) | Кэш SQLite, годовые интервалы, пропуски на графиках, закрытие соединений, удаление во время проверки | [db.rs](../src/db.rs) · [engine.rs](../src/engine.rs) · [probe.rs](../src/probe.rs) · [memory.py](../tests/memory.py) |
+| [Срок хранения](../openspec/specs/monitor-resources/spec.md) | 30 дней по умолчанию, сохранение прежнего срока, точная граница, отмена, немедленная очистка и откат при ошибке | [model.rs](../tests/rust/model.rs) · [db.rs](../tests/rust/db.rs) · [web.rs](../tests/rust/web.rs) · [local_api.py](../tests/local_api.py) · [browser.mjs](../tests/browser.mjs) |
 | [Установка и обновления](../openspec/specs/software-updates/spec.md) | Повторная установка, контрольная сумма, выбор выпуска, окно установки, восстановление данных | [installer.py](../tests/installer.py) · [github.rs](../src/github.rs) · [upgrade.rs](../src/upgrade.rs) · [dm-updater.rs](../src/bin/dm-updater.rs) |
 | [Вход в панель](../openspec/specs/panel-access/spec.md) | Изоляция KeenDNS, смена учётных данных, очистка счётчиков | [local_api.py](../tests/local_api.py) · [web.rs](../src/web.rs) |
 | [Уведомления](../openspec/specs/notifications/spec.md) | Порог сбоя, восстановление, отключение писем для одного домена и сохранение настройки | [db.rs](../src/db.rs) · [engine.rs](../src/engine.rs) · [local_api.py](../tests/local_api.py) |
@@ -81,7 +82,7 @@ npm run coverage -- --api
 npm run coverage:check
 ```
 
-Вторая команда проверяет пороги. Проверка завершается с ошибкой при покрытии менее 90% исполняемых строк Rust или пропуске хотя бы одной строки в критических функциях. Список `CRITICAL` в [tests/coverage.py](../tests/coverage.py) охватывает диагностику, классификацию адресов, расписание, уведомления, учёт инцидентов, проверку сеанса, выбор и проверку версии, резервное копирование и откат.
+Вторая команда проверяет пороги. Проверка завершается с ошибкой при покрытии менее 90% исполняемых строк Rust или пропуске хотя бы одной строки в критических функциях. Список `CRITICAL` в [tests/coverage.py](../tests/coverage.py) охватывает диагностику, классификацию адресов, расписание, уведомления, учёт инцидентов, удаление просроченной истории, проверку сеанса, выбор и проверку версии, резервное копирование и откат.
 
 Переименование функции или отсутствие данных о ней также останавливает проверку. Покрытие строк не гарантирует перебора всех ветвей и сочетаний входных данных.
 

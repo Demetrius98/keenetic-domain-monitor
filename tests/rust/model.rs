@@ -84,3 +84,25 @@ fn malformed_accounts_are_rejected() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retention_defaults_and_limits() -> Result<()> {
+    assert_eq!(Settings::default().days, 30);
+    assert_eq!(toml::from_str::<Settings>("interval = 120")?.days, 30);
+    for days in [1, 30, 90, 365] {
+        let cfg: Settings = toml::from_str(&format!("days = {days}"))?;
+        assert_eq!(cfg.days, days);
+        cfg.valid()?;
+    }
+    for days in [-1, 0, 366] {
+        assert!(
+            Settings {
+                days,
+                ..Default::default()
+            }
+            .valid()
+            .is_err()
+        );
+    }
+    Ok(())
+}

@@ -223,12 +223,8 @@ async fn start() -> Result<()> {
     let (email, rx) = tokio::sync::mpsc::channel(128);
     let preview = env("DM_PREVIEW", "0") == "1";
     let db = db::Db::open(&dir.join("monitor.db"))?;
-    // Upgrade old installations only once. Later choices in the UI survive restarts.
+    // Older binaries must also respect a saved 30-day choice after a downgrade.
     if db.flag("retention_365") != "1" {
-        if cfg.days == 30 {
-            cfg.days = 365;
-            save_private(&config, toml::to_string_pretty(&cfg)?.as_bytes())?;
-        }
         db.mark("retention_365", "1")?;
     }
     let a: State = Arc::new(App {

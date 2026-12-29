@@ -250,7 +250,7 @@ impl Default for Settings {
             retries: 2,
             pause: 3,
             parallel: 5,
-            days: 365,
+            days: 30,
             failures: 3,
             utc: 3,
             local_dns: "192.168.1.1".parse().unwrap(),

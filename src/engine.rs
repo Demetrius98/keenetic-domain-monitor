@@ -300,8 +300,10 @@ pub async fn metrics(app: State) {
             app.notify()
         }
         if i % 360 == 0 {
-            let days = app.settings().days;
-            if let Err(e) = app.db.lock().unwrap().clean(days) {
+            // Match the settings writer's lock order so an older duration
+            // cannot run after the user has increased the retention period.
+            let cfg = app.cfg.lock().unwrap();
+            if let Err(e) = app.db.lock().unwrap().clean(cfg.days) {
                 app.error(e)
             }
         }

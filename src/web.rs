@@ -408,6 +408,66 @@ fn snapshot(a: &State) -> Result<Response> {
     })
     .into_response())
 }
+fn save_settings(a: &State, v: &Value) -> Result<()> {
+    let action = v["action"].as_str().unwrap_or_default();
+    let mut cfg = a.cfg.lock().unwrap();
+    if let Some(expected) = v.get("previous_days") {
+        ensure!(
+            expected.as_i64() == Some(cfg.days),
+            "Срок хранения уже изменён. Обновите страницу."
+        );
+    }
+    let old = cfg.clone();
+    let mut c: Settings = if action == "mail" {
+        let mut next = old.clone();
+        next.mail = serde_json::from_value(v["mail"].clone())
+            .map_err(|_| anyhow::anyhow!("Проверьте параметры почты"))?;
+        next
+    } else {
+        let mut next: Settings = serde_json::from_value(v["settings"].clone())
+            .map_err(|_| anyhow::anyhow!("Проверьте числовые поля и IP DNS-сервера"))?;
+        if v["settings"].get("days").is_none() {
+            next.days = old.days;
+        }
+        if action == "schedule" {
+            next.mail = old.mail.clone();
+        }
+        next
+    };
+    c.local_dns = old.local_dns;
+    if c.mail.password.is_empty()
+        && v["forget"] != true
+        && c.mail.host == old.mail.host
+        && c.mail.login == old.mail.login
+        && c.mail.from == old.mail.from
+    {
+        c.mail.password = old.mail.password
+    }
+    if v["forget"] == true && action != "schedule" {
+        c.mail.password.clear();
+    }
+    c.valid()?;
+    let path = a.dir.join("config.toml");
+    let encoded = toml::to_string_pretty(&c)?;
+    if c.days < cfg.days {
+        let mut db = a.db.lock().unwrap();
+        let tx = db.begin_cleanup(c.days, now())?;
+        save_private(&path, encoded.as_bytes())?;
+        if let Err(e) = tx.commit() {
+            save_private(&path, toml::to_string_pretty(&*cfg)?.as_bytes())?;
+            return Err(e.into());
+        }
+    } else {
+        save_private(&path, encoded.as_bytes())?;
+    }
+    *cfg = c;
+    drop(cfg);
+    if action != "mail" {
+        a.queue.lock().unwrap().due.clear();
+    }
+    Ok(())
+}
+
 async fn call(a: State, v: Value) -> Result<Response> {
     let action = v["action"].as_str().unwrap_or("");
     let name = v["name"].as_str().unwrap_or("");
@@ -518,43 +578,8 @@ async fn call(a: State, v: Value) -> Result<Response> {
             );
         }
         "settings" | "mail" | "schedule" => {
-            let mut cfg = a.cfg.lock().unwrap();
-            let old = cfg.clone();
-            let mut c: Settings = if action == "mail" {
-                let mut next = old.clone();
-                next.mail = serde_json::from_value(v["mail"].clone())
-                    .map_err(|_| anyhow::anyhow!("Проверьте параметры почты"))?;
-                next
-            } else {
-                let mut next: Settings = serde_json::from_value(v["settings"].clone())
-                    .map_err(|_| anyhow::anyhow!("Проверьте числовые поля и IP DNS-сервера"))?;
-                if action == "schedule" {
-                    next.mail = old.mail.clone();
-                }
-                next
-            };
-            c.local_dns = old.local_dns;
-            if c.mail.password.is_empty()
-                && v["forget"] != true
-                && c.mail.host == old.mail.host
-                && c.mail.login == old.mail.login
-                && c.mail.from == old.mail.from
-            {
-                c.mail.password = old.mail.password
-            }
-            if v["forget"] == true && action != "schedule" {
-                c.mail.password.clear();
-            }
-            c.valid()?;
-            save_private(
-                &a.dir.join("config.toml"),
-                toml::to_string_pretty(&c)?.as_bytes(),
-            )?;
-            *cfg = c;
-            drop(cfg);
-            if action != "mail" {
-                a.queue.lock().unwrap().due.clear();
-            }
+            let app = a.clone();
+            tokio::task::spawn_blocking(move || save_settings(&app, &v)).await??;
         }
         "mailtest" => {
             ensure!(
